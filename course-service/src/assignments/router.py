@@ -1,22 +1,33 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Path, Query, Response
 from fastapi.responses import JSONResponse
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.assignments import service
+from src.application import assignments as assignments_use_case
+from src.application.idempotency import CreatedResponse, request_hash
+from src.application.ports import UnitOfWorkFactory
 from src.assignments.schemas import (
     AssignmentCreate,
     AssignmentPage,
     AssignmentPatch,
     AssignmentRead,
 )
-from src.web.dependencies import Principal, get_db_session, require_roles
+from src.core.roles import Role
+from src.domain.assignments import (
+    Assignment,
+    AssignmentChanges,
+    AssignmentQuery,
+    AssignmentValues,
+)
+from src.web.dependencies import (
+    Principal,
+    get_uow_factory,
+    require_roles,
+)
 from src.web.errors import documented_created, documented_errors
 from src.web.idempotency import IDEMPOTENCY_HEADER, get_idempotency_key
-from src.web.pagination import SortOrder
-from src.core.roles import Role
+from src.web.pagination import Pagination, SortOrder
 
 assignments_router = APIRouter(prefix="/api/v1/assignments", tags=["Assignments"])
 
@@ -27,26 +38,35 @@ assignments_router = APIRouter(prefix="/api/v1/assignments", tags=["Assignments"
     responses=documented_errors(401, 422),
     operation_id="list_assignments",
 )
+# The public query parameters are declared separately for FastAPI.
+# pylint: disable-next=too-many-arguments
 async def list_assignments(
     principal: Annotated[
         Principal, Depends(require_roles(Role.ADMIN, Role.PROFESSOR, Role.STUDENT))
     ],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    uow_factory: Annotated[UnitOfWorkFactory, Depends(get_uow_factory)],
+    *,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 10,
     sort: SortOrder = "created_at:desc",
     course_id: UUID | None = None,
 ) -> AssignmentPage:
-    assignments = await service.list_assignments(
-        session,
-        principal,
-        offset=offset,
-        limit=limit,
-        sort=sort,
-        course_id=course_id,
+    query = AssignmentQuery(offset, limit, sort, course_id)
+
+    result = await assignments_use_case.list_assignments(uow_factory, principal, query)
+
+    return AssignmentPage(
+        data=[AssignmentRead.model_validate(assignment) for assignment in result.data],
+        pagination=Pagination(offset=offset, limit=limit, total=result.total),
     )
 
-    return assignments
+
+def encode_created_assignment(assignment: Assignment) -> CreatedResponse:
+    return CreatedResponse(
+        201,
+        AssignmentRead.model_validate(assignment).model_dump(mode="json"),
+        f"/api/v1/assignments/{assignment.id}",
+    )
 
 
 @assignments_router.post(
@@ -60,10 +80,30 @@ async def list_assignments(
 async def create_assignment(
     body: AssignmentCreate,
     principal: Annotated[Principal, Depends(require_roles(Role.ADMIN, Role.PROFESSOR))],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    uow_factory: Annotated[UnitOfWorkFactory, Depends(get_uow_factory)],
     key: Annotated[UUID, Depends(get_idempotency_key)],
 ) -> JSONResponse:
-    result = await service.create_assignment(session, principal, body, key)
+    urls = [str(url) for url in body.materials_urls]
+    values = AssignmentValues(
+        body.course_id,
+        body.title,
+        body.description,
+        body.date_start,
+        body.date_end,
+        body.attempts_limit,
+        urls,
+    )
+
+    body_hash = request_hash(body.model_dump(mode="json"))
+
+    result = await assignments_use_case.create_assignment(
+        uow_factory,
+        principal,
+        values,
+        key=key,
+        body_hash=body_hash,
+        encode=encode_created_assignment,
+    )
 
     return JSONResponse(
         status_code=result.status,
@@ -79,15 +119,17 @@ async def create_assignment(
     operation_id="get_assignment",
 )
 async def get_assignment(
-    id: UUID,
+    assignment_id: Annotated[UUID, Path(alias="id")],
     principal: Annotated[
         Principal, Depends(require_roles(Role.ADMIN, Role.PROFESSOR, Role.STUDENT))
     ],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    uow_factory: Annotated[UnitOfWorkFactory, Depends(get_uow_factory)],
 ) -> AssignmentRead:
-    assignment = await service.get_assignment(session, id, principal)
+    assignment = await assignments_use_case.get_assignment(
+        uow_factory, assignment_id, principal
+    )
 
-    return assignment
+    return AssignmentRead.model_validate(assignment)
 
 
 @assignments_router.patch(
@@ -97,14 +139,33 @@ async def get_assignment(
     operation_id="update_assignment",
 )
 async def update_assignment(
-    id: UUID,
+    assignment_id: Annotated[UUID, Path(alias="id")],
     body: AssignmentPatch,
     principal: Annotated[Principal, Depends(require_roles(Role.ADMIN, Role.PROFESSOR))],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    uow_factory: Annotated[UnitOfWorkFactory, Depends(get_uow_factory)],
 ) -> AssignmentRead:
-    updated_assignment = await service.update_assignment(session, id, principal, body)
+    urls = (
+        None
+        if body.materials_urls is None
+        else [str(url) for url in body.materials_urls]
+    )
+    changes = AssignmentChanges(
+        body.title,
+        body.description,
+        body.date_start,
+        body.date_end,
+        body.attempts_limit,
+        urls,
+    )
 
-    return updated_assignment
+    updated_assignment = await assignments_use_case.update_assignment(
+        uow_factory,
+        assignment_id,
+        principal,
+        changes,
+    )
+
+    return AssignmentRead.model_validate(updated_assignment)
 
 
 @assignments_router.delete(
@@ -114,10 +175,10 @@ async def update_assignment(
     operation_id="delete_assignment",
 )
 async def delete_assignment(
-    id: UUID,
+    assignment_id: Annotated[UUID, Path(alias="id")],
     principal: Annotated[Principal, Depends(require_roles(Role.ADMIN, Role.PROFESSOR))],
-    session: Annotated[AsyncSession, Depends(get_db_session)],
+    uow_factory: Annotated[UnitOfWorkFactory, Depends(get_uow_factory)],
 ) -> Response:
-    await service.delete_assignment(session, id, principal)
+    await assignments_use_case.delete_assignment(uow_factory, assignment_id, principal)
 
     return Response(status_code=204)

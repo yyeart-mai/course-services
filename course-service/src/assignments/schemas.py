@@ -23,12 +23,6 @@ class AssignmentCreate(BaseModel):
     attempts_limit: AttemptsLimit = 3
     materials_urls: list[AnyHttpUrl] = Field(default_factory=list)
 
-    @model_validator(mode="after")
-    def check_dates(self) -> "AssignmentCreate":
-        if self.date_start > self.date_end:
-            raise ValueError("date_start must not exceed date_end")
-        return self
-
 
 class AssignmentPatch(BaseModel):
 

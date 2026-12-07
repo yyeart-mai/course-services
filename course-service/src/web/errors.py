@@ -5,6 +5,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from src.application.errors import ApplicationError
+
 
 class ErrorDetail(BaseModel):
 
@@ -79,3 +81,41 @@ async def validation_error_handler(
     return error_response(
         request, 422, "VALIDATION_ERROR", "Invalid request parameters"
     )
+
+
+async def application_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, ApplicationError):
+        raise exc
+
+    match exc.code:
+        case (
+            "COURSE_NOT_FOUND"
+            | "TEACHER_NOT_FOUND"
+            | "ASSIGNMENT_NOT_FOUND"
+            | "SUBMISSION_NOT_FOUND"
+            | "REVIEW_NOT_FOUND"
+        ):
+            status = 404
+
+        case "ACCESS_DENIED":
+            status = 403
+
+        case (
+            "COURSE_HAS_ASSIGNMENTS"
+            | "IDEMPOTENCY_KEY_CONFLICT"
+            | "ASSIGNMENT_HAS_SUBMISSIONS"
+            | "COURSE_NOT_ACTIVE"
+            | "SUBMISSION_NOT_STARTED"
+            | "SUBMISSION_DEADLINE_PASSED"
+            | "SUBMISSION_LIMIT_REACHED"
+            | "REVIEW_ALREADY_EXISTS"
+        ):
+            status = 409
+
+        case "TEACHER_ROLE_REQUIRED" | "VALIDATION_ERROR":
+            status = 422
+
+        case _:
+            status = 500
+
+    return error_response(request, status, exc.code, exc.message)

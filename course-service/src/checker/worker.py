@@ -1,86 +1,43 @@
 import asyncio
+from datetime import datetime, timezone
 from uuid import UUID
 
 import httpx
-from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from src.checker.client import call_checker
+from src.application.checker import process_claimed_job as process_claimed_use_case
+from src.checker.client import HttpChecker
 from src.checker.queue import (
     claim_next_job,
-    finish_failure,
-    finish_success,
     recover_expired_jobs,
 )
 from src.core.config import Settings, get_settings
 from src.core.database import create_database
-
-ClaimedJob = tuple[UUID, int, UUID, str]
+from src.domain.check_jobs import ClaimedJob
+from src.infrastructure.uow import SqlAlchemyUnitOfWork
 
 
 async def process_job(
-    claimed: ClaimedJob,
+    claimed: tuple[UUID, int, UUID, str],
     sessions: async_sessionmaker[AsyncSession],
     client: httpx.AsyncClient,
     settings: Settings,
 ) -> None:
-    job_id, attempt, submission_id, repository_url = claimed
+    checker = HttpChecker(
+        client, str(settings.checker_url), settings.checker_timeout_seconds
+    )
 
-    try:
-        async with asyncio.timeout(settings.checker_timeout_seconds):
-            result = await call_checker(
-                client,
-                str(settings.checker_url),
-                submission_id,
-                repository_url,
-            )
-
-        await finish_success(sessions, job_id, attempt, result)
-
-    except httpx.HTTPStatusError as e:
-        status = e.response.status_code
-        await finish_failure(
-            sessions,
-            job_id,
-            attempt,
-            error_code=f"UPSTREAM_{status}",
-            retryable=status >= 500,
-            max_attempts=settings.checker_max_attempts,
-        )
-
-    except httpx.TimeoutException, TimeoutError:
-        await finish_failure(
-            sessions,
-            job_id,
-            attempt,
-            error_code="TIMEOUT",
-            retryable=True,
-            max_attempts=settings.checker_max_attempts,
-        )
-
-    except httpx.RequestError:
-        await finish_failure(
-            sessions,
-            job_id,
-            attempt,
-            error_code="NETWORK_ERROR",
-            retryable=True,
-            max_attempts=settings.checker_max_attempts,
-        )
-
-    except ValidationError, ValueError:
-        await finish_failure(
-            sessions,
-            job_id,
-            attempt,
-            error_code="INVALID_CHECKER_RESPONSE",
-            retryable=False,
-            max_attempts=settings.checker_max_attempts,
-        )
+    await process_claimed_use_case(
+        lambda: SqlAlchemyUnitOfWork(sessions),
+        checker,
+        ClaimedJob(*claimed),
+        max_attempts=settings.checker_max_attempts,
+        now=lambda: datetime.now(timezone.utc),
+    )
 
 
 async def _process_and_release(
-    claimed: ClaimedJob,
+    claimed: tuple[UUID, int, UUID, str],
     sessions: async_sessionmaker[AsyncSession],
     client: httpx.AsyncClient,
     settings: Settings,

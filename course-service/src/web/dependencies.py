@@ -1,5 +1,4 @@
-from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
 from typing import Annotated, cast
 from uuid import UUID
 
@@ -8,19 +7,16 @@ from fastapi import Depends, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from src.application.ports import UnitOfWork, UnitOfWorkFactory
 from src.core.config import Settings, get_settings
-from src.web.errors import ApiError
 from src.core.roles import Role
-
-
-@dataclass
-class Principal:
-
-    id: UUID
-    role: Role
-
+from src.domain.courses import Principal
+from src.infrastructure.uow import SqlAlchemyUnitOfWork
+from src.web.errors import ApiError
 
 bearer = HTTPBearer(auto_error=False, scheme_name="bearerAuth")
+
+__all__ = ["Principal"]
 
 
 async def get_principal(
@@ -64,17 +60,10 @@ def require_roles(*allowed: Role) -> Callable[[Principal], Awaitable[Principal]]
     return check
 
 
-async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
-    sessions = cast(
-        async_sessionmaker[AsyncSession],
-        request.app.state.session_factory,
-    )
+def get_uow_factory(request: Request) -> UnitOfWorkFactory:
+    factory = cast(async_sessionmaker[AsyncSession], request.app.state.session_factory)
 
-    async with sessions() as session:
-        try:
-            yield session
-        except Exception as e:
-            await session.rollback()
-            raise e
-        finally:
-            await session.close()
+    def get_uow() -> UnitOfWork:
+        return SqlAlchemyUnitOfWork(factory)
+
+    return get_uow

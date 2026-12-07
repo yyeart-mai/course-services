@@ -23,8 +23,10 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mock_checker import app as mock_checker_app
+from src.application.idempotency import IdempotencyScope, StoredResponse
 from src.assignments.router import assignments_router
 from src.checker import worker as checker_worker
 from src.checker.client import (
@@ -42,8 +44,11 @@ from src.checker.queue import (
 from src.checker.worker import process_job
 from src.core.config import get_settings
 from src.core.database import create_database
-from src.core.models import CheckJob, Enrollment, Submission, User
+from src.core.models import CheckJob, Enrollment, IdempotencyRecord, Submission, User
 from src.courses.router import courses_router
+from src.infrastructure.check_jobs import SqlAlchemyCheckJobOutbox
+from src.infrastructure.idempotency import SqlAlchemyIdempotencyRepository
+from src.infrastructure.uow import SqlAlchemyUnitOfWork
 from src.submissions.router import submissions_router
 from src.web.app import create_app
 
@@ -736,6 +741,104 @@ def test_submission_creates_job_and_replays_after_deadline(
             await engine.dispose()
 
     asyncio.run(check_rows())
+
+
+@pytest.mark.parametrize("failure_point", ["after_enqueue", "save_response", "commit"])
+def test_submission_outbox_rolls_back_on_failure(
+    api: tuple[TestClient, dict[str, UUID]],
+    test_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_point: str,
+) -> None:
+    class InjectedFailure(Exception):
+        pass
+
+    client, ids = api
+    _, assignment_id = prepare_submission(client, ids, test_database_url)
+    student_id = ids["student"]
+    path = "/api/v1/submissions"
+    body = {
+        "assignment_id": str(assignment_id),
+        "repository_url": "https://example.com/student/repository",
+    }
+    headers = post_headers(student_id, "student")
+    key = UUID(headers["Idempotency-Key"])
+    enqueued_ids: list[UUID] = []
+
+    submissions = select(Submission.id).where(
+        Submission.assignment_id == assignment_id, Submission.student_id == student_id
+    )
+    responses = select(IdempotencyRecord.response_body).where(
+        IdempotencyRecord.user_id == student_id,
+        IdempotencyRecord.method == "POST",
+        IdempotencyRecord.path == path,
+        IdempotencyRecord.key == key,
+    )
+
+    async def assert_rows(session: AsyncSession, expected_ids: list[UUID]) -> None:
+        jobs = select(CheckJob.submission_id).where(
+            CheckJob.submission_id.in_([*enqueued_ids, *expected_ids])
+        )
+        assert list(await session.scalars(submissions)) == expected_ids
+        assert list(await session.scalars(jobs)) == expected_ids
+        assert [response["id"] for response in await session.scalars(responses)] == [
+            str(submission_id) for submission_id in expected_ids
+        ]
+
+    async def assert_committed_rows(expected_ids: list[UUID]) -> None:
+        engine, sessions = create_database(test_database_url)
+        try:
+            async with sessions() as reader:
+                await assert_rows(reader, expected_ids)
+        finally:
+            await engine.dispose()
+
+    enqueue = SqlAlchemyCheckJobOutbox.enqueue
+    add_response = SqlAlchemyIdempotencyRepository.add
+
+    async def enqueue_and_track(
+        outbox: SqlAlchemyCheckJobOutbox, submission_id: UUID
+    ) -> None:
+        await enqueue(outbox, submission_id)
+        enqueued_ids.append(submission_id)
+        if failure_point == "after_enqueue":
+            raise InjectedFailure(failure_point)
+
+    async def fail_saving_response(
+        repository: SqlAlchemyIdempotencyRepository,
+        scope: IdempotencyScope,
+        result: StoredResponse,
+    ) -> None:
+        await add_response(repository, scope, result)
+        await repository.session.flush()
+        raise InjectedFailure(failure_point)
+
+    async def fail_before_commit(uow: SqlAlchemyUnitOfWork) -> None:
+        await uow.session.flush()
+        await assert_rows(uow.session, enqueued_ids)
+        await assert_committed_rows([])
+        raise InjectedFailure(failure_point)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SqlAlchemyCheckJobOutbox, "enqueue", enqueue_and_track)
+        if failure_point == "save_response":
+            patch.setattr(SqlAlchemyIdempotencyRepository, "add", fail_saving_response)
+        elif failure_point == "commit":
+            patch.setattr(SqlAlchemyUnitOfWork, "commit", fail_before_commit)
+
+        with pytest.raises(InjectedFailure, match=failure_point):
+            client.post(path, json=body, headers=headers)
+
+    assert len(enqueued_ids) == 1
+    asyncio.run(assert_committed_rows([]))
+
+    created = client.post(path, json=body, headers=headers)
+    assert created.status_code == 201
+    replay = client.post(path, json=body, headers=headers)
+    assert replay.status_code == 201
+    assert replay.json() == created.json()
+    assert replay.headers["location"] == created.headers["location"]
+    asyncio.run(assert_committed_rows([UUID(created.json()["id"])]))
 
 
 def test_submission_attempt_limit_is_atomic(
