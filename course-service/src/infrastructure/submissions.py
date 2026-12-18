@@ -1,6 +1,7 @@
+from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.functions import count
 
@@ -124,3 +125,22 @@ class SqlAlchemySubmissionRepository:
             )
 
             self.session.add(orm)
+
+    async def set_status_many(
+        self, submission_ids: Sequence[UUID], status: str
+    ) -> None:
+        if not submission_ids:
+            return
+
+        statement = (
+            update(models.Submission)
+            .where(models.Submission.id.in_(submission_ids))
+            .values(status=status)
+            .returning(models.Submission.id)
+        )
+
+        updated_ids = set(await self.session.scalars(statement))
+        missing_ids = set(submission_ids) - updated_ids
+
+        if missing_ids:
+            raise RuntimeError(f"Submissions not found: {missing_ids}")

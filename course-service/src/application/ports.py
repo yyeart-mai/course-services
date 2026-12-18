@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from types import TracebackType
 from typing import Literal, Protocol, Self
@@ -95,6 +95,9 @@ class SubmissionRepository(Protocol):
     async def add_artifacts(
         self, submission_id: UUID, artifacts: list[Artifact]
     ) -> None: ...
+    async def set_status_many(
+        self, submission_ids: Sequence[UUID], status: str
+    ) -> None: ...
 
 
 class CheckJobOutbox(Protocol):
@@ -114,6 +117,14 @@ class CheckJobOutbox(Protocol):
     ) -> None: ...
     async def get(self, job_id: UUID, *, lock: bool = False) -> CheckJob | None: ...
     async def mark_done(self, job_id: UUID) -> None: ...
+    async def record_failure_many(
+        self,
+        job_ids: Sequence[UUID],
+        *,
+        status: Literal["PENDING", "FAILED"],
+        last_error: str,
+        next_run_at: datetime | None = None,
+    ) -> None: ...
 
 
 class ReviewRepository(Protocol):

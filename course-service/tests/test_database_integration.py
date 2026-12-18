@@ -2,16 +2,19 @@ import os
 import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
-from sqlalchemy import inspect, select, text
+from sqlalchemy import event, inspect, select, text
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.orm import selectinload
 
+from scripts import experiment_n_plus_one
 from scripts.seed_demo import (
     ADMIN_ID,
     COURSE_ID,
@@ -24,11 +27,13 @@ from src.checker.worker import process_job
 from src.core.config import get_settings
 from src.core.database import create_database
 from src.core.models import (
+    Artifact,
     Assignment,
     Base,
     CheckJob,
     Course,
     Enrollment,
+    Review,
     Submission,
     User,
 )
@@ -71,57 +76,144 @@ def test_database_url() -> str:
     return test_url
 
 
+def check_migrated_schema(connection: Connection) -> None:
+    inspector = inspect(connection)
+    assert REQUIRED_TABLES <= set(inspector.get_table_names())
+    assert {"created_at", "updated_at"} <= {
+        column["name"] for column in inspector.get_columns("courses")
+    }
+    enrollment_pk = inspector.get_pk_constraint("enrollments")
+    assert set(enrollment_pk["constrained_columns"]) == {"student_id", "course_id"}
+    for table in ("reviews", "check_jobs"):
+        assert any(
+            item["column_names"] == ["submission_id"]
+            for item in inspector.get_unique_constraints(table)
+        )
+    assert any(
+        item["name"] == "uq_idempotency_scope"
+        and item["column_names"] == ["user_id", "method", "path", "key"]
+        for item in inspector.get_unique_constraints("idempotency_records")
+    )
+    assert {"ck_assignments_dates", "ck_assignments_attempts_limit"} <= {
+        item["name"] for item in inspector.get_check_constraints("assignments")
+    }
+    for table in REQUIRED_TABLES - {"users"}:
+        assert inspector.get_foreign_keys(table), table
+    assert any(
+        index["name"] == "ix_assignments_course_id"
+        and index["column_names"] == ["course_id"]
+        and not index["unique"]
+        for index in inspector.get_indexes("assignments")
+    )
+
+
 @pytest.mark.asyncio
 async def test_migration_creates_tables_and_constraints(test_database_url: str) -> None:
     engine, _ = create_database(test_database_url)
     try:
         async with engine.connect() as connection:
+            await connection.run_sync(check_migrated_schema)
+    finally:
+        await engine.dispose()
 
-            def inspect_schema(sync_connection: Connection) -> dict[str, object]:
-                inspector = inspect(sync_connection)
-                return {
-                    "tables": set(inspector.get_table_names()),
-                    "course_columns": {
-                        column["name"] for column in inspector.get_columns("courses")
-                    },
-                    "enrollment_pk": set(
-                        inspector.get_pk_constraint("enrollments")[
-                            "constrained_columns"
-                        ]
-                    ),
-                    "review_unique": inspector.get_unique_constraints("reviews"),
-                    "job_unique": inspector.get_unique_constraints("check_jobs"),
-                    "idempotency_unique": inspector.get_unique_constraints(
-                        "idempotency_records"
-                    ),
-                    "assignment_checks": inspector.get_check_constraints("assignments"),
-                    "foreign_keys": {
-                        table: inspector.get_foreign_keys(table)
-                        for table in REQUIRED_TABLES - {"users"}
-                    },
-                }
 
-            actual = await connection.run_sync(inspect_schema)
+@pytest.mark.asyncio
+async def test_job_loads_submission_with_optional_review_and_artifacts(
+    test_database_url: str,
+) -> None:
+    engine, sessions = create_database(test_database_url)
+    try:
+        async with engine.connect() as connection:
+            await connection.begin()
+            async with sessions(bind=connection) as setup:
+                await seed_demo_data(setup)
+                course = await setup.get(Course, COURSE_ID)
+                assert course is not None
+                assignment = Assignment(
+                    course=course,
+                    title="ORM",
+                    description="Relationships",
+                    date_start=date.today(),
+                    date_end=date.today(),
+                )
+                setup.add(assignment)
+                await setup.flush()
+                assert assignment in await course.awaitable_attrs.assignments
 
-        assert REQUIRED_TABLES <= actual["tables"]
-        assert {"created_at", "updated_at"} <= actual["course_columns"]
-        assert actual["enrollment_pk"] == {"student_id", "course_id"}
-        assert any(
-            item["column_names"] == ["submission_id"]
-            for item in actual["review_unique"]
-        )
-        assert any(
-            item["column_names"] == ["submission_id"] for item in actual["job_unique"]
-        )
-        assert any(
-            item["name"] == "uq_idempotency_scope"
-            and item["column_names"] == ["user_id", "method", "path", "key"]
-            for item in actual["idempotency_unique"]
-        )
-        assert {"ck_assignments_dates", "ck_assignments_attempts_limit"} <= {
-            item["name"] for item in actual["assignment_checks"]
-        }
-        assert all(actual["foreign_keys"][table] for table in actual["foreign_keys"])
+                pending, completed = (
+                    Submission(
+                        assignment_id=assignment.id,
+                        student_id=STUDENT_ID,
+                        repository_url=f"https://example.com/{status}",
+                        status=status,
+                    )
+                    for status in ("SUBMITTED", "COMPLETED")
+                )
+                completed.review = Review(
+                    type="auto", status="PASSED", feedback="OK", mark=Decimal("9.50")
+                )
+                completed.artifacts = [
+                    Artifact(
+                        name=name,
+                        content_type="text/plain",
+                        download_url=f"https://example.com/{name}",
+                    )
+                    for name in ("log", "report")
+                ]
+                first = CheckJob(submission=pending)
+                second = CheckJob(submission=completed, status="DONE")
+                setup.add_all([first, second])
+                await setup.flush()
+
+            async with sessions(bind=connection) as reader:
+                submission = selectinload(CheckJob.submission)
+                query = (
+                    select(CheckJob)
+                    .where(CheckJob.id.in_([first.id, second.id]))
+                    .options(
+                        submission.selectinload(Submission.review),
+                        submission.selectinload(Submission.artifacts),
+                    )
+                )
+                jobs = {job.id: job for job in await reader.scalars(query)}
+
+            # Access after session close rules out a lazy database read.
+            ungraded = jobs[first.id].submission
+            assert ungraded.id == pending.id
+            assert ungraded.review is None
+            assert ungraded.artifacts == []
+            graded = jobs[second.id].submission
+            assert graded.id == completed.id
+            assert graded.review is not None
+            assert graded.review.id == completed.review.id
+            assert {item.name for item in graded.artifacts} == {"log", "report"}
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_selectinload_avoids_one_query_per_course(
+    test_database_url: str,
+) -> None:
+    engine, sessions = create_database(test_database_url)
+    try:
+        async with engine.connect() as connection:
+            await connection.begin()
+            async with sessions(bind=connection) as setup:
+                teacher_id = await experiment_n_plus_one.prepare_courses(setup)
+
+            query = select(Course).where(Course.teacher_id == teacher_id)
+            lazy = await experiment_n_plus_one.run_experiment(
+                connection, sessions, query
+            )
+            eager = await experiment_n_plus_one.run_experiment(
+                connection, sessions, query.options(selectinload(Course.assignments))
+            )
+            count, assignment_ids, selects = lazy
+            assert count == 5
+            assert len(assignment_ids) == 15
+            assert selects == 1 + count
+            assert eager == (count, assignment_ids, 2)
     finally:
         await engine.dispose()
 
@@ -197,6 +289,95 @@ async def test_database_rejects_invalid_role_and_missing_relations(
                         await session.flush()
             finally:
                 await session.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("retry_count", "failed_count", "expected_updates"),
+    [(0, 0, 0), (1, 0, 2), (10, 0, 2), (0, 5, 2), (5, 5, 4), (50, 50, 4)],
+)
+async def test_recovery_queries_scale_with_groups_not_jobs(
+    test_database_url: str,
+    retry_count: int,
+    failed_count: int,
+    expected_updates: int,
+) -> None:
+    engine, _ = create_database(test_database_url)
+    expired = datetime.now(timezone.utc) - timedelta(minutes=1)
+    statements: list[str] = []
+
+    def capture_sql(
+        conn: object, cursor: object, statement: str, *args: object
+    ) -> None:
+        statements.append(statement.split()[0].upper())
+
+    try:
+        async with engine.connect() as connection:
+            # Isolate the worker's queue and roll back the schema on close.
+            await connection.begin()
+            schema = f"recovery_batch_{uuid4().hex}"
+            await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+            await connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+            await connection.run_sync(Base.metadata.create_all)
+            sessions = async_sessionmaker(connection, expire_on_commit=False)
+            async with sessions.begin() as setup:
+                await seed_demo_data(setup)
+                assignment = Assignment(
+                    course_id=COURSE_ID,
+                    title="Batch recovery",
+                    description="Expired jobs",
+                    date_start=date.today(),
+                    date_end=date.today(),
+                )
+                setup.add(assignment)
+                await setup.flush()
+                for attempts in [2] * retry_count + [3] * failed_count:
+                    submission = Submission(
+                        assignment_id=assignment.id,
+                        student_id=STUDENT_ID,
+                        repository_url="https://example.com/recovery",
+                        status="PROCESSING",
+                    )
+                    setup.add(
+                        CheckJob(
+                            submission=submission,
+                            status="RUNNING",
+                            attempts=attempts,
+                            leased_until=expired,
+                            next_run_at=expired,
+                        )
+                    )
+
+            event.listen(
+                connection.sync_connection, "before_cursor_execute", capture_sql
+            )
+            try:
+                recovered = await recover_expired_jobs(sessions, max_attempts=3)
+            finally:
+                event.remove(
+                    connection.sync_connection, "before_cursor_execute", capture_sql
+                )
+
+            assert statements == ["SELECT"] + ["UPDATE"] * expected_updates
+            assert recovered == retry_count + failed_count
+            async with sessions() as reader:
+                query = select(CheckJob, Submission).join(CheckJob.submission)
+                rows = (await reader.execute(query)).all()
+                assert len(rows) == recovered
+                for job, submission in rows:
+                    assert job.leased_until is None
+                    assert job.last_error == "LEASE_EXPIRED"
+                    if job.attempts < 3:
+                        assert (job.status, submission.status) == (
+                            "PENDING",
+                            "SUBMITTED",
+                        )
+                        assert job.next_run_at > expired
+                    else:
+                        assert (job.status, submission.status) == ("FAILED", "FAILED")
+                        assert job.next_run_at == expired
     finally:
         await engine.dispose()
 

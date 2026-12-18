@@ -42,36 +42,37 @@ async def recover_expired_jobs(
     async with uow_factory() as uow:
         jobs = await uow.check_jobs.lock_expired(now)
 
+        pending_job_ids: list[UUID] = []
+        pending_submission_ids: list[UUID] = []
+        failed_job_ids: list[UUID] = []
+        failed_submission_ids: list[UUID] = []
+
         for job in jobs:
-            submission = await uow.submissions.get(job.submission_id, lock=True)
-            if submission is None:
-                raise RuntimeError(f"Submission with id {job.submission_id} not found")
-
             if job.attempts < max_attempts:
-                await uow.check_jobs.record_failure(
-                    job.id,
-                    status="PENDING",
-                    last_error="LEASE_EXPIRED",
-                    next_run_at=now,
-                )
-
-                await uow.submissions.set_status(submission.id, "SUBMITTED")
-
+                pending_job_ids.append(job.id)
+                pending_submission_ids.append(job.submission_id)
             else:
-                await uow.check_jobs.record_failure(
-                    job.id,
-                    status="FAILED",
-                    last_error="LEASE_EXPIRED",
-                )
+                failed_job_ids.append(job.id)
+                failed_submission_ids.append(job.submission_id)
 
-                await uow.submissions.set_status(submission.id, "FAILED")
+        await uow.check_jobs.record_failure_many(
+            pending_job_ids,
+            status="PENDING",
+            last_error="LEASE_EXPIRED",
+            next_run_at=now,
+        )
+        await uow.submissions.set_status_many(pending_submission_ids, "SUBMITTED")
+
+        await uow.check_jobs.record_failure_many(
+            failed_job_ids, status="FAILED", last_error="LEASE_EXPIRED"
+        )
+        await uow.submissions.set_status_many(failed_submission_ids, "FAILED")
 
         await uow.commit()
 
         return len(jobs)
 
 
-# The attempt, failure details, and retry inputs are independent.
 # pylint: disable-next=too-many-arguments
 async def finish_failure(
     uow_factory: UnitOfWorkFactory,

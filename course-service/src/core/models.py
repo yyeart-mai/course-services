@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -16,10 +18,11 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.ext.asyncio import AsyncAttrs
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
-class Base(DeclarativeBase):
+class Base(DeclarativeBase, AsyncAttrs):
     pass
 
 
@@ -87,6 +90,7 @@ class Course(Timestamps, Base):
     status: Mapped[str] = mapped_column(
         String(10), nullable=False, server_default="DRAFT"
     )
+    assignments: Mapped[list["Assignment"]] = relationship(back_populates="course")
 
 
 class Assignment(Timestamps, Base):
@@ -104,7 +108,7 @@ class Assignment(Timestamps, Base):
         PG_UUID(as_uuid=True), primary_key=True, default=uuid4
     )
     course_id: Mapped[UUID] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey("courses.id"), nullable=False
+        PG_UUID(as_uuid=True), ForeignKey("courses.id"), nullable=False, index=True
     )
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
@@ -116,6 +120,7 @@ class Assignment(Timestamps, Base):
     materials_urls: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
+    course: Mapped[Course] = relationship(back_populates="assignments")
 
 
 class Submission(Timestamps, Base):
@@ -144,6 +149,8 @@ class Submission(Timestamps, Base):
     submitted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )
+    review: Mapped["Review | None"] = relationship()
+    artifacts: Mapped[list["Artifact"]] = relationship()
 
 
 class Review(Timestamps, Base):
@@ -242,3 +249,4 @@ class CheckJob(Base):
     )
     leased_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(Text)
+    submission: Mapped[Submission] = relationship()

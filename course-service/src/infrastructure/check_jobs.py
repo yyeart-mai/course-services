@@ -1,8 +1,9 @@
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core import models
@@ -112,3 +113,35 @@ class SqlAlchemyCheckJobOutbox:
 
         await self.session.flush()
         await self.session.refresh(job)
+
+    async def record_failure_many(
+        self,
+        job_ids: Sequence[UUID],
+        *,
+        status: Literal["PENDING", "FAILED"],
+        last_error: str,
+        next_run_at: datetime | None = None,
+    ) -> None:
+        if not job_ids:
+            return
+
+        statement = (
+            update(models.CheckJob)
+            .where(models.CheckJob.id.in_(job_ids))
+            .values(
+                status=status,
+                last_error=last_error,
+                leased_until=None,
+            )
+        )
+
+        if next_run_at is not None:
+            statement = statement.values(next_run_at=next_run_at)
+
+        statement = statement.returning(models.CheckJob.id)
+
+        updated_ids = set(await self.session.scalars(statement))
+        missing_ids = set(job_ids) - updated_ids
+
+        if missing_ids:
+            raise RuntimeError(f"Check jobs not found: {missing_ids}")

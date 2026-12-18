@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -197,6 +198,11 @@ class FakeSubmissionRepository:
     ) -> None:
         raise NotImplementedError
 
+    async def set_status_many(
+        self, submission_ids: Sequence[UUID], status: str
+    ) -> None:
+        raise NotImplementedError
+
 
 class FakeCheckJobOutbox:
     async def enqueue(self, submission_id: UUID) -> None:
@@ -227,6 +233,16 @@ class FakeCheckJobOutbox:
         raise NotImplementedError
 
     async def mark_done(self, job_id: UUID) -> None:
+        raise NotImplementedError
+
+    async def record_failure_many(
+        self,
+        job_ids: Sequence[UUID],
+        *,
+        status: Literal["PENDING", "FAILED"],
+        last_error: str,
+        next_run_at: datetime | None = None,
+    ) -> None:
         raise NotImplementedError
 
 
