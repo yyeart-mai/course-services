@@ -55,7 +55,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         extra="allow",
-        env_file=".env",
+        env_file=Path(__file__).resolve().parents[3] / ".env",
         env_nested_delimiter="__",
         env_file_encoding="utf-8",
     )

@@ -1,40 +1,7 @@
-x-app: &app
-  image: course-service/smirnov:20261219
-  pull_policy: never
-  environment:
-    APP__TITLE: Course service
-    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
-    REDIS_URL: redis://cache:6379/0
-    BROKER_URL: redis://broker:6379/0
-    JWT_SECRET: ${JWT_SECRET:?required}
-    WEBHOOK_SECRET: ${WEBHOOK_SECRET:?required}
-    CHECKER_URL: ${CHECKER_URL:?required}
-    WEBHOOK_URL: http://course-service:8000/webhooks/check-completed
-    CACHE_ENABLED: ${CACHE_ENABLED:-true}
-    RATE_LIMIT: ${RATE_LIMIT:-60}
-  depends_on:
-    migrations:
-      condition: service_completed_successfully
-    cache:
-      condition: service_healthy
-    broker:
-      condition: service_healthy
-
-x-redis: &redis
-  image: redis:8-alpine
-  healthcheck:
-    test: ["CMD", "redis-cli", "ping"]
-    interval: 3s
-    timeout: 3s
-    retries: 10
-
 services:
   db:
     image: postgres:18.1-bookworm
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:?required}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
-      POSTGRES_DB: ${POSTGRES_DB:?required}
+    env_file: .env
     volumes:
       - pg_data:/var/lib/postgresql
     healthcheck:
@@ -43,18 +10,44 @@ services:
       timeout: 3s
       retries: 10
 
-  cache: *redis
-  broker: *redis
+  cache:
+    image: redis:8-alpine
+    env_file: .env
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  broker:
+    image: redis:8-alpine
+    env_file: .env
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
 
   migrations:
-    <<: *app
+    image: course-service/smirnov:20261219
+    pull_policy: never
+    env_file: .env
     command: ["alembic", "upgrade", "head"]
     depends_on:
       db:
         condition: service_healthy
 
   course-service:
-    <<: *app
+    image: course-service/smirnov:20261219
+    pull_policy: never
+    env_file: .env
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+      cache:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
     build: ./course-service
     ports:
       - "8000:8000"
@@ -65,11 +58,29 @@ services:
       retries: 10
 
   worker:
-    <<: *app
+    image: course-service/smirnov:20261219
+    pull_policy: never
+    env_file: .env
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+      cache:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
     command: ["taskiq", "worker", "src.checker.tasks:broker", "--workers", "1"]
 
   scheduler:
-    <<: *app
+    image: course-service/smirnov:20261219
+    pull_policy: never
+    env_file: .env
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+      cache:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
     command: ["taskiq", "scheduler", "src.checker.tasks:scheduler"]
 
 networks:
