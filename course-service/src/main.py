@@ -5,6 +5,7 @@ import yaml
 from fastapi import FastAPI
 
 from src.assignments.router import assignments_router
+from src.checker.router import checker_router
 from src.core.config import get_settings
 from src.courses.router import courses_router
 from src.submissions.router import submissions_router
@@ -27,6 +28,7 @@ def main() -> FastAPI:
         courses_router,
         assignments_router,
         submissions_router,
+        checker_router,
     )
 
     logger.debug("Created app version=%s", settings.app.version)

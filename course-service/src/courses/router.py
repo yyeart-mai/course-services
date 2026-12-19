@@ -39,7 +39,6 @@ courses_router = APIRouter(
     responses=documented_errors(401, 422),
     operation_id="list_courses",
 )
-# The public query parameters are declared separately for FastAPI.
 # pylint: disable-next=too-many-arguments
 async def list_courses(
     principal: Annotated[

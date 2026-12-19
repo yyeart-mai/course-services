@@ -12,6 +12,7 @@ class CheckJob:
     submission_id: UUID
     attempts: int
     status: str
+    last_error: str | None = None
 
 
 @dataclass

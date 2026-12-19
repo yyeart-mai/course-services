@@ -11,7 +11,7 @@ from src.domain.check_jobs import CheckJob
 
 
 def to_domain(orm: models.CheckJob) -> CheckJob:
-    return CheckJob(orm.id, orm.submission_id, orm.attempts, orm.status)
+    return CheckJob(orm.id, orm.submission_id, orm.attempts, orm.status, orm.last_error)
 
 
 class SqlAlchemyCheckJobOutbox:

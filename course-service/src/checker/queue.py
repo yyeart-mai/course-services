@@ -7,7 +7,8 @@ from src.application.check_jobs import claim_next_job as claim_job_use_case
 from src.application.check_jobs import finish_failure as finish_failure_use_case
 from src.application.check_jobs import finish_success as finish_success_use_case
 from src.application.check_jobs import recover_expired_jobs as recover_expired_use_case
-from src.checker.client import CheckResult, to_check_completion
+from src.checker.client import to_check_completion
+from src.checker.schemas import CheckResult
 from src.infrastructure.uow import SqlAlchemyUnitOfWork
 
 

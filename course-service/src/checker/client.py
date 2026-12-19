@@ -1,56 +1,43 @@
 import asyncio
 from decimal import Decimal
-from typing import Literal
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import AnyUrl
 
-from src.application.errors import CheckerFailure
+from src.application.errors import CheckerFailure, is_retryable_http_status
+from src.checker.schemas import CheckRequest, CheckResult
 from src.domain.check_jobs import CheckCompletion
 from src.domain.reviews import ReviewValues
 from src.domain.submissions import Artifact
 
 
-class AutoReviewResult(BaseModel):
-
-    feedback: str
-    mark: float = Field(ge=0, le=10, multiple_of=0.01)
-    status: Literal["PASSED", "FAILED"]
-
-
-class ArtifactResult(BaseModel):
-
-    name: str = Field(min_length=1)
-    content_type: str = Field(min_length=1)
-    download_url: HttpUrl
-
-
-class CheckResult(BaseModel):
-
-    submission_id: UUID
-    status: Literal["COMPLETED"]
-    review: AutoReviewResult | None = None
-    artifacts: list[ArtifactResult] = Field(default_factory=list)
-
-
 async def call_checker(
     client: httpx.AsyncClient,
     checker_url: str,
+    job_id: UUID,
     submission_id: UUID,
     repository_url: str,
-) -> CheckResult:
+) -> None:
+    payload = CheckRequest(
+        job_id=job_id,
+        submission_id=submission_id,
+        repository_url=AnyUrl(repository_url),
+    )
+
     response = await client.post(
         checker_url,
-        json={
-            "submission_id": str(submission_id),
-            "repository_url": repository_url,
-        },
+        json=payload.model_dump(mode="json"),
+        headers={"Idempotency-Key": str(job_id)},
     )
 
     response.raise_for_status()
 
-    return CheckResult.model_validate(response.json())
+    if response.status_code != 202:
+        raise CheckerFailure(
+            "INVALID_CHECKER_RESPONSE",
+            retryable=False,
+        )
 
 
 def to_check_completion(result: CheckResult) -> CheckCompletion:
@@ -89,20 +76,24 @@ class HttpChecker:
         self.checker_url = checker_url
         self.timeout_seconds = timeout_seconds
 
-    async def check(self, submission_id: UUID, repository_url: str) -> CheckCompletion:
+    async def check(
+        self, job_id: UUID, submission_id: UUID, repository_url: str
+    ) -> None:
         try:
             async with asyncio.timeout(self.timeout_seconds):
-                result = await call_checker(
+                await call_checker(
                     self.client,
                     self.checker_url,
+                    job_id,
                     submission_id,
                     repository_url,
                 )
-            return to_check_completion(result)
 
         except httpx.HTTPStatusError as e:
             status = e.response.status_code
-            raise CheckerFailure(f"UPSTREAM_{status}", retryable=status >= 500) from e
+            raise CheckerFailure(
+                f"UPSTREAM_{status}", retryable=is_retryable_http_status(status)
+            ) from e
 
         except (httpx.TimeoutException, TimeoutError) as e:
             raise CheckerFailure("TIMEOUT", retryable=True) from e

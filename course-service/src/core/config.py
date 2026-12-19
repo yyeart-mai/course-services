@@ -1,7 +1,8 @@
 import functools
+from pathlib import Path
 from typing import final
 
-from pydantic import AnyHttpUrl, Field, SecretStr, model_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,6 +27,19 @@ class Settings(BaseSettings):
     worker_poll_interval_seconds: float = Field(default=1.0, gt=0)
     worker_lease_seconds: float = Field(default=30.0, gt=0)
     checker_max_attempts: int = Field(default=3, ge=1)
+    webhook_secret: SecretStr = Field(min_length=1)
+    webhook_url: AnyHttpUrl
+    webhook_retry_interval_seconds: float = Field(default=5.0, gt=0)
+    checker_cb_failure_threshold: int = Field(default=5, ge=1)
+    checker_cb_recovery_seconds: float = Field(default=30.0, gt=0)
+    mock_checker_db_path: Path = Path("mock_checker.db")
+
+    @field_validator("webhook_secret")
+    @classmethod
+    def check_webhook_secret(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            raise ValueError("webhook_secret must not be blank")
+        return value
 
     @model_validator(mode="after")
     def check_worker_lease(self) -> Settings:

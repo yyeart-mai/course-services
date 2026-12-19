@@ -1,8 +1,9 @@
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from src.application.ports import UnitOfWorkFactory
-from src.domain.check_jobs import CheckCompletion, ClaimedJob
+from src.application.errors import ApplicationError, is_retryable_http_status
+from src.application.ports import UnitOfWork, UnitOfWorkFactory
+from src.domain.check_jobs import CheckCompletion, CheckJob, ClaimedJob
 
 
 async def claim_next_job(
@@ -115,6 +116,31 @@ async def finish_failure(
         return True
 
 
+async def _save_check_result(
+    uow: UnitOfWork,
+    job: CheckJob,
+    result: CheckCompletion,
+) -> None:
+    submission = await uow.submissions.get(job.submission_id, lock=True)
+    if submission is None:
+        raise RuntimeError(f"Submission with id {job.submission_id} not found")
+
+    if result.review is not None:
+        review = await uow.reviews.get_by_submission_id(submission.id, lock=True)
+        if review is None:
+            await uow.reviews.save_auto(submission.id, result.review)
+        elif review.type == "auto":
+            await uow.reviews.save_auto(
+                submission.id, result.review, review_id=review.id
+            )
+
+    await uow.submissions.add_artifacts(submission.id, result.artifacts)
+
+    await uow.submissions.set_status(submission.id, "COMPLETED")
+
+    await uow.check_jobs.mark_done(job.id)
+
+
 async def finish_success(
     uow_factory: UnitOfWorkFactory,
     job_id: UUID,
@@ -129,25 +155,51 @@ async def finish_success(
         if job.submission_id != result.submission_id:
             raise ValueError("Checker returned another submission_id")
 
-        submission = await uow.submissions.get(job.submission_id, lock=True)
-        if submission is None:
-            raise RuntimeError(f"Submission with id {job.submission_id} not found")
-
-        if result.review is not None:
-            review = await uow.reviews.get_by_submission_id(submission.id, lock=True)
-            if review is None:
-                await uow.reviews.save_auto(submission.id, result.review)
-            elif review.type == "auto":
-                await uow.reviews.save_auto(
-                    submission.id, result.review, review_id=review.id
-                )
-
-        await uow.submissions.add_artifacts(submission.id, result.artifacts)
-
-        await uow.submissions.set_status(submission.id, "COMPLETED")
-
-        await uow.check_jobs.mark_done(job_id)
+        await _save_check_result(uow, job, result)
 
         await uow.commit()
 
         return True
+
+
+def is_retryable_error(error: str | None) -> bool:
+    if error in ("TIMEOUT", "NETWORK_ERROR", "LEASE_EXPIRED"):
+        return True
+    if error is None or not error.startswith("UPSTREAM_"):
+        return False
+    status = error.removeprefix("UPSTREAM_")
+    return (
+        status.isascii()
+        and status.isdecimal()
+        and is_retryable_http_status(int(status))
+    )
+
+
+async def complete_check(
+    uow_factory: UnitOfWorkFactory,
+    job_id: UUID,
+    result: CheckCompletion,
+) -> None:
+    async with uow_factory() as uow:
+        job = await uow.check_jobs.get(job_id, lock=True)
+        if job is None:
+            raise ApplicationError(
+                "CHECK_JOB_NOT_FOUND", f"Check job with id {job_id} not found"
+            )
+
+        if job.submission_id != result.submission_id:
+            raise ApplicationError("SUBMISSION_ID_CONFLICT", "Submission id conflict")
+
+        if job.status == "DONE":
+            return
+
+        if not (
+            job.status == "RUNNING"
+            or (job.status == "PENDING" and job.attempts > 0)
+            or (job.status == "FAILED" and is_retryable_error(job.last_error))
+        ):
+            raise ApplicationError("CHECK_JOB_STATE_CONFLICT", "Bad transition")
+
+        await _save_check_result(uow, job, result)
+
+        await uow.commit()

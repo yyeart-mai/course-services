@@ -10,3 +10,7 @@ class CheckerFailure(Exception):
         self.code = code
         self.retryable = retryable
         super().__init__(code)
+
+
+def is_retryable_http_status(status: int) -> bool:
+    return status in (408, 429) or 500 <= status < 600

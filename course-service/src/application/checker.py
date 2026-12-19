@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from datetime import datetime
 
-from src.application.check_jobs import finish_failure, finish_success
+from src.application.check_jobs import finish_failure
 from src.application.errors import CheckerFailure
 from src.application.ports import Checker, UnitOfWorkFactory
 from src.domain.check_jobs import ClaimedJob
@@ -14,14 +14,12 @@ async def process_claimed_job(
     *,
     max_attempts: int,
     now: Callable[[], datetime],
-) -> None:
+) -> CheckerFailure | None:
     try:
-        result = await checker.check(claimed.submission_id, claimed.repository_url)
-
-        try:
-            await finish_success(uow_factory, claimed.job_id, claimed.attempt, result)
-        except ValueError as e:
-            raise CheckerFailure("INVALID_CHECKER_RESPONSE", retryable=False) from e
+        await checker.check(
+            claimed.job_id, claimed.submission_id, claimed.repository_url
+        )
+        return None
 
     except CheckerFailure as e:
         await finish_failure(
@@ -33,3 +31,4 @@ async def process_claimed_job(
             max_attempts=max_attempts,
             now=now(),
         )
+        return e

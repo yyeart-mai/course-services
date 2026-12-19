@@ -13,7 +13,7 @@ from src.domain.assignments import (
     AssignmentQuery,
     AssignmentValues,
 )
-from src.domain.check_jobs import CheckCompletion, CheckJob
+from src.domain.check_jobs import CheckJob
 from src.domain.courses import (
     Course,
     CourseChanges,
@@ -146,5 +146,5 @@ class ReviewRepository(Protocol):
 
 class Checker(Protocol):
     async def check(
-        self, submission_id: UUID, repository_url: str
-    ) -> CheckCompletion: ...
+        self, job_id: UUID, submission_id: UUID, repository_url: str
+    ) -> None: ...

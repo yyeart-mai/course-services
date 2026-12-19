@@ -1,6 +1,8 @@
 import asyncio
 import socket
 from contextlib import asynccontextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import AsyncIterator
 from uuid import uuid4
@@ -8,13 +10,18 @@ from uuid import uuid4
 import httpx
 import uvicorn
 
-from mock_checker import app
+from mock_checker import app, init_db
 from src.checker.client import call_checker
+from src.core.config import get_settings
 
 
 @asynccontextmanager
 async def mock_url() -> AsyncIterator[str]:
-    with socket.socket() as listener:
+    with TemporaryDirectory() as tmp, socket.socket() as listener:
+        db_path = Path(tmp) / "mock_checker.db"
+        init_db(db_path)
+        settings = get_settings().model_copy(update={"mock_checker_db_path": db_path})
+        app.dependency_overrides[get_settings] = lambda: settings
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]
@@ -31,6 +38,7 @@ async def mock_url() -> AsyncIterator[str]:
         finally:
             server.should_exit = True
             await task
+            app.dependency_overrides.pop(get_settings, None)
 
 
 async def measure(url: str, delay: float, limit: int, timeout: float) -> None:
@@ -50,6 +58,7 @@ async def measure(url: str, delay: float, limit: int, timeout: float) -> None:
                             client,
                             f"{url}?delay_seconds={delay}",
                             uuid4(),
+                            uuid4(),
                             "https://example.com/student/repository",
                         )
                     successes += 1
@@ -68,7 +77,7 @@ async def measure(url: str, delay: float, limit: int, timeout: float) -> None:
 
 
 async def main() -> None:
-    print("delay_s,limit,timeout_s,elapsed_s,peak,successes,timeouts")
+    print("delivery_delay_s,limit,timeout_s,elapsed_s,peak,accepted,timeouts")
     async with mock_url() as url:
         for delay in (0.15, 0.30):
             for limit in (1, 5):

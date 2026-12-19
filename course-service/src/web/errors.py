@@ -94,6 +94,7 @@ async def application_error_handler(request: Request, exc: Exception) -> JSONRes
             | "ASSIGNMENT_NOT_FOUND"
             | "SUBMISSION_NOT_FOUND"
             | "REVIEW_NOT_FOUND"
+            | "CHECK_JOB_NOT_FOUND"
         ):
             status = 404
 
@@ -109,6 +110,8 @@ async def application_error_handler(request: Request, exc: Exception) -> JSONRes
             | "SUBMISSION_DEADLINE_PASSED"
             | "SUBMISSION_LIMIT_REACHED"
             | "REVIEW_ALREADY_EXISTS"
+            | "SUBMISSION_ID_CONFLICT"
+            | "CHECK_JOB_STATE_CONFLICT"
         ):
             status = 409
 

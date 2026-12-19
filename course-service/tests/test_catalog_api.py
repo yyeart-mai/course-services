@@ -30,9 +30,6 @@ from src.application.idempotency import IdempotencyScope, StoredResponse
 from src.assignments.router import assignments_router
 from src.checker import worker as checker_worker
 from src.checker.client import (
-    ArtifactResult,
-    AutoReviewResult,
-    CheckResult,
     call_checker,
 )
 from src.checker.queue import (
@@ -41,6 +38,7 @@ from src.checker.queue import (
     finish_success,
     recover_expired_jobs,
 )
+from src.checker.schemas import ArtifactResult, AutoReviewResult, CheckResult
 from src.checker.worker import process_job
 from src.core.config import get_settings
 from src.core.database import create_database
