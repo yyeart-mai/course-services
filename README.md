@@ -189,9 +189,7 @@ HTTP-тесты и проверка направления импортов. К�
 
 Для демонстрации первого этапа создайте курс, повторите запрос с тем же ключом,
 проверьте конфликт другого тела и отказ преподавателю при изменении `teacher_id`.
-Изолированные проверки запускаются командой
-`uv run pytest tests/test_course_use_cases.py`.
-Полный прогон: `RUN_DB_TESTS=1 uv run pytest`.
+Текущий набор автоматических проверок описан в разделе [Тесты](#тесты).
 
 Основания решения: [Ports & Adapters, Alistair Cockburn](https://alistair.cockburn.us/hexagonal-architecture),
 [Unit of Work, Martin Fowler](https://martinfowler.com/eaaCatalog/unitOfWork.html),
@@ -230,134 +228,70 @@ HMAC-SHA256 исходных байтов тела с секретом `WEBHOOK_
   отказе начинается новый период ожидания. Восстановление истекших lease
   продолжается во всех состояниях.
 
-## Локальная установка
+## Запуск ЛР 8
 
-Требуются Python 3.14 или новее и uv.
-
-Если uv ещё не установлен:
-
-```bash
-python3 -m pip install uv==0.12.17
-uv -V
-```
-
-Склонируйте репозиторий и перейдите в каталог приложения:
+Из корня репозитория `course-services/` выполните две команды. Нужны Docker
+с Compose, POSIX shell и OpenSSL.
 
 ```bash
-git clone git@github.com:yyeart/course-services.git
-cd course-services/course-service
-uv sync --locked --group dev
+sh init-env.sh
+docker compose up --build --wait --wait-timeout 120
 ```
 
-Все следующие команды выполняйте из `course-service/`
+Первая команда создает корневой `.env` по [шаблону](.env.example) и генерирует
+пароль PostgreSQL, `JWT_SECRET` и `WEBHOOK_SECRET`. Скрипт не перезаписывает
+существующий файл. Для повторного запуска достаточно второй команды.
+Файл `course-service/.env` относится к запуску Python вне Compose.
 
-## Настройка окружения и БД
+Откройте [Swagger UI](http://127.0.0.1:8000/docs) или проверьте
+[состояние API](http://127.0.0.1:8000/service/). Только API публикует порт.
+В [Compose](docker-compose.yml) семь сервисов в сети `backend`.
 
-[ER-диаграмма](docs/er-diagram.svg) показывает таблицы, типы полей и связи между таблицами.
+| Сервис | Назначение |
+| --- | --- |
+| `db` | PostgreSQL с постоянным томом `pg_data` |
+| `cache` | Redis для кеша и ограничения запросов по `REDIS_URL` |
+| `broker` | Отдельный Redis для очереди Taskiq по `BROKER_URL` |
+| `migrations` | Запускает `alembic upgrade head` после готовности БД и завершается |
+| `course-service` | Обслуживает HTTP на порту 8000 |
+| `worker` | Выполняет фоновые задачи |
+| `scheduler` | Ставит задачи в очередь по расписанию |
 
-Создайте локальный файл настроек:
+Последние четыре сервиса используют [общий образ](course-service/Dockerfile)
+`course-service/smirnov:20261219`. API, воркер и планировщик ждут успешных
+миграций и готовности обоих Redis. В выводе `docker compose ps -a` после
+старта должно быть шесть работающих контейнеров и `migrations` с кодом 0.
+Команда `docker compose down` останавливает стенд и сохраняет том БД.
 
-```bash
-cp .env.example .env
-```
-Заполните `.env`. Значения пользователя, пароля и имени БД должны совпадать
-в `POSTGRES_*` и `DATABASE_URL`. Пример для локального запуска:
+При переходе со старого Compose новый проект по умолчанию создает отдельный
+том. Чтобы использовать прежнюю БД, сначала остановите старый PostgreSQL,
+перенесите его параметры `POSTGRES_*` в корневой `.env` и укажите в нем
+`COMPOSE_PROJECT_NAME=course-service`. Не запускайте две БД с одним томом.
 
-```dotenv
-APP__TITLE=Course service title
-APP__DESCRIPTION=Course service description
-APP__SUMMARY=Course service summary
-APP__VERSION=0.1.0
-APP__DEBUG=false
-POSTGRES_USER=course
-POSTGRES_PASSWORD=local-password
-POSTGRES_DB=course
-DATABASE_URL=postgresql+asyncpg://course:local-password@127.0.0.1:5432/course
-JWT_SECRET=replace-with-a-long-random-secret-for-local-development
-CHECKER_URL=http://127.0.0.1:8889/check
-CHECKER_TIMEOUT_SECONDS=5
-CHECKER_MAX_CONCURRENCY=5
-CHECKER_MAX_ATTEMPTS=3
-WORKER_POLL_INTERVAL_SECONDS=1
-WORKER_LEASE_SECONDS=30
-WEBHOOK_URL=http://127.0.0.1:8888/webhooks/check-completed
-WEBHOOK_SECRET=replace-with-a-different-long-random-secret
-WEBHOOK_RETRY_INTERVAL_SECONDS=5
-CHECKER_CB_FAILURE_THRESHOLD=5
-CHECKER_CB_RECOVERY_SECONDS=30
-MOCK_CHECKER_DB_PATH=mock_checker.db
-REDIS_URL=redis://127.0.0.1:6379/0
-CACHE_ENABLED=true
-RATE_LIMIT=60
-```
+### Аутентификация и внешняя проверка
 
-Запустите PostgreSQL и Redis, примените миграции и загрузите демонстрационные записи.
+Для защищенных запросов нужен Bearer JWT с подписью HS256 на ключе
+`JWT_SECRET`. Укажите в `sub` UUID пользователя, в `role` одну из ролей
+`admin`, `professor`, `student`, а в `exp` срок действия токена.
 
-```bash
-docker compose up -d postgres redis
-uv run alembic upgrade head
-uv run python -m scripts.seed_demo
-```
-
-Seed-команда выводит UUID администратора, преподавателя, студента и курса.
-Она добавляет записи только в локальную БД.
+`CHECKER_URL` обязателен. В шаблоне указан адрес координатора на хосте
+`http://host.docker.internal:8889/check`. Compose не запускает координатор.
+Для завершения проверки сдач укажите доступный воркеру адрес и настройте
+координатор на отправку результата в `/webhooks/check-completed` на
+опубликованном порту API. Обе стороны используют один `WEBHOOK_SECRET`.
 
 ### Эксперимент N+1 (лабораторная № 5)
 
-После применения миграций запустите [скрипт](course-service/scripts/experiment_n_plus_one.py)
-из `course-service/`.
+Из корня репозитория передайте [скрипт](course-service/scripts/experiment_n_plus_one.py)
+в работающий контейнер API.
 
 ```bash
-uv run python -m scripts.experiment_n_plus_one
+docker compose exec -T course-service python - < course-service/scripts/experiment_n_plus_one.py
 ```
 
 Для 5 курсов и 15 заданий ленивая загрузка выполняет 6 запросов `SELECT`
 (один для курсов и по одному на каждый курс). С `selectinload` достаточно
 двух запросов. Скрипт проверяет, что в обоих случаях получены те же задания.
-
-## Запуск приложения и проверки
-
-Запустите четыре процесса в отдельных терминалах из `course-service/`.
-Все процессы читают настройки из одного `.env`. Секрет вебхука должен совпадать
-у API и имитатора. Сначала запустите имитатор координатора:
-
-```bash
-uv run uvicorn mock_checker:app --host 127.0.0.1 --port 8889
-```
-
-Затем API:
-
-```bash
-uv run uvicorn src.main:app \
-  --host 127.0.0.1 \
-  --port 8888 \
-  --env-file .env \
-  --workers 1 \
-  --log-level info \
-  --no-access-log \
-  --log-config log-config.yaml
-```
-
-Запустите один процесс воркера Taskiq.
-
-```bash
-uv run taskiq worker src.checker.tasks:broker --workers 1
-```
-
-В последнем терминале запустите планировщик.
-
-```bash
-uv run taskiq scheduler src.checker.tasks:scheduler
-```
-
-Проверить доступность API можно через `http://127.0.0.1:8888/docs`.
-Защищённым маршрутам нужен подписанный Bearer JWT с `sub` в формате UUID,
-ролью `admin`, `professor` или `student` и сроком действия `exp`.
-Секрет подписи берётся из `JWT_SECRET`.
-Создайте сдачу через API и запрашивайте ее до перехода в `COMPLETED`.
-Файл `MOCK_CHECKER_DB_PATH` сохраняет очередь уведомлений между запусками
-имитатора. Для моделирования задержки доставки укажите `delay_seconds` в URL
-координатора, например `CHECKER_URL=http://127.0.0.1:8889/check?delay_seconds=10`.
 
 ## Redis и фоновые задачи (лабораторная № 7)
 
@@ -429,7 +363,7 @@ Taskiq не повторяет отправку всей пачки при ош�
 БД Redis удалите только два ключа эксперимента перед серией с кешем.
 
 ```bash
-docker compose exec -T redis redis-cli -n 0 DEL "course:$COURSE_ID" "assignments:$COURSE_ID"
+docker compose exec -T cache redis-cli -n 0 DEL "course:$COURSE_ID" "assignments:$COURSE_ID"
 ```
 
 Номер БД в команде должен совпадать с путем в `REDIS_URL`. Для каждого режима
@@ -445,7 +379,7 @@ import httpx
 course_id = os.environ["COURSE_ID"]
 path = f"/courses/{course_id}"
 headers = {"Authorization": "Bearer " + os.environ["TOKEN"]}
-with httpx.Client(base_url="http://127.0.0.1:8888/api/v1", headers=headers) as client:
+with httpx.Client(base_url="http://127.0.0.1:8000/api/v1", headers=headers) as client:
     first = client.get(path).raise_for_status()
     series = [client.get(path).raise_for_status() for _ in range(30)]
     times = [response.elapsed.total_seconds() * 1000 for response in series]
@@ -472,25 +406,32 @@ with httpx.Client(base_url="http://127.0.0.1:8888/api/v1", headers=headers) as c
 
 ## Тесты
 
-Сначала подготовьте `.env`, как описано выше.
-
-Запустить тесты без интеграционных проверок БД:
-
-```bash
-uv run pytest
-```
-
-Для интеграционных тестов БД сначала запустите отдельный контейнер из
-`course-service/`:
+Выполняйте команды на хосте из `course-service/`. Нужны uv и Python 3.14.
+Каждую группу можно запускать отдельно.
 
 ```bash
-docker compose --profile test up -d postgres-test
-RUN_DB_TESTS=1 uv run pytest
+uv run pytest -m unit
+uv run pytest -m integration
+uv run pytest -m system
 ```
 
-Тесты используют порт `5433` и применяют миграции к тестовой БД. Остальные
-проверки можно запускать без контейнера `postgres-test`. Настройка
-`DATABASE_URL` должна указывать на локальную основную БД на порту `5432`.
+- `unit` проверяет разрешения на изменение курса без Docker.
+- `integration` запускает временные PostgreSQL и Redis через Testcontainers.
+  Тесты применяют миграции, проверяют операции с курсом и заданием, а также
+  обработку сдачи воркером с имитацией координатора. Нужен работающий Docker.
+- `system` обращается к API поднятого стенда по HTTP. Проверяет ответы 401
+  без токена, 200 при чтении списка курсов и 403 при попытке студента создать
+  курс. Ключ подписи берется из переменной `JWT_SECRET` или корневого `.env`.
+
+Порог покрытия 75 % применяется только к совместному прогону первых двух групп.
+
+```bash
+uv run pytest -m "unit or integration" --cov=src --cov-fail-under=75
+```
+
+[GitHub Actions](.github/workflows/ci.yml) при push и pull request проверяет
+стиль и типы, запускает тесты с порогом покрытия, собирает образ, поднимает
+стенд и выполняет системный тест. После проверки CI удаляет свой стенд.
 
 ## Проверка качества кода
 

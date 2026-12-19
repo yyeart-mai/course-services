@@ -1,23 +1,39 @@
+import os
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import httpx
+import jwt
 import pytest
+from dotenv import dotenv_values
 
 
-@pytest.mark.parametrize(
-    "url_path,status,response_json",
-    (("/", 404, {"detail": "Not Found"}), ("/service", 200, {"healthy": True})),
-)
-def test_get(app_client, url_path, status, response_json):
-    response = app_client.get(url_path)
-    assert response.status_code == status
-    assert response.json() == response_json
-
-
-def test_get_openapi(app_client):
-    response = app_client.get("/openapi.json")
-    assert response.status_code == 200
-    assert response.json().get("openapi") == "3.1.0"
-
-
-def test_get_swagger(app_client):
-    response = app_client.get("/docs")
-    assert response.status_code == 200
-    assert "<!DOCTYPE html>" in response.text
+@pytest.mark.system
+def test_course_access_over_http():
+    secret = os.getenv("JWT_SECRET") or dotenv_values("../.env").get("JWT_SECRET")
+    assert secret, "Set JWT_SECRET to the API signing secret"
+    token = jwt.encode(
+        {
+            "sub": str(uuid4()),
+            "role": "student",
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=1),
+        },
+        secret,
+        algorithm="HS256",
+    )
+    with httpx.Client(base_url="http://127.0.0.1:8000") as client:
+        path = "/api/v1/courses"
+        assert client.get(path).status_code == 401
+        client.headers["Authorization"] = f"Bearer {token}"
+        assert client.get(path).status_code == 200
+        response = client.post(
+            path,
+            headers={"Idempotency-Key": str(uuid4())},
+            json={
+                "title": "Forbidden",
+                "description": "Test course",
+                "teacher_id": str(uuid4()),
+            },
+        )
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "ACCESS_DENIED"

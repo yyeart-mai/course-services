@@ -1,0 +1,80 @@
+x-app: &app
+  image: course-service/smirnov:20261219
+  pull_policy: never
+  environment:
+    APP__TITLE: Course service
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    REDIS_URL: redis://cache:6379/0
+    BROKER_URL: redis://broker:6379/0
+    JWT_SECRET: ${JWT_SECRET:?required}
+    WEBHOOK_SECRET: ${WEBHOOK_SECRET:?required}
+    CHECKER_URL: ${CHECKER_URL:?required}
+    WEBHOOK_URL: http://course-service:8000/webhooks/check-completed
+    CACHE_ENABLED: ${CACHE_ENABLED:-true}
+    RATE_LIMIT: ${RATE_LIMIT:-60}
+  depends_on:
+    migrations:
+      condition: service_completed_successfully
+    cache:
+      condition: service_healthy
+    broker:
+      condition: service_healthy
+
+x-redis: &redis
+  image: redis:8-alpine
+  healthcheck:
+    test: ["CMD", "redis-cli", "ping"]
+    interval: 3s
+    timeout: 3s
+    retries: 10
+
+services:
+  db:
+    image: postgres:18.1-bookworm
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      POSTGRES_DB: ${POSTGRES_DB:?required}
+    volumes:
+      - pg_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  cache: *redis
+  broker: *redis
+
+  migrations:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  course-service:
+    <<: *app
+    build: ./course-service
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/service/', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  worker:
+    <<: *app
+    command: ["taskiq", "worker", "src.checker.tasks:broker", "--workers", "1"]
+
+  scheduler:
+    <<: *app
+    command: ["taskiq", "scheduler", "src.checker.tasks:scheduler"]
+
+networks:
+  default:
+    name: ${COMPOSE_PROJECT_NAME}_backend
+
+volumes:
+  pg_data:

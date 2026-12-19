@@ -23,7 +23,7 @@ from src.infrastructure.uow import SqlAlchemyUnitOfWork
 
 TaskContext = Annotated[Context, TaskiqDepends()]
 settings = get_settings()
-broker = ListQueueBroker(settings.redis_url, socket_timeout=None).with_middlewares(
+broker = ListQueueBroker(settings.broker_url, socket_timeout=None).with_middlewares(
     SimpleRetryMiddleware(
         types_of_exceptions=(
             RedisConnectionError,

@@ -13,5 +13,5 @@ async def warm_catalog(uow_factory: UnitOfWorkFactory, cache: CatalogCache) -> N
 
         async with uow_factory() as uow:
             page = await uow.assignments.first_page(course.id)
-            
+
         await cache.set_page(course.id, page)

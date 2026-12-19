@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     app: AppSettings
     database_url: str
     redis_url: str = "redis://127.0.0.1:6379/0"
+    broker_url: str = "redis://127.0.0.1:6379/0"
     cache_enabled: bool = True
     rate_limit: int = Field(default=60, gt=0)
     jwt_secret: SecretStr
