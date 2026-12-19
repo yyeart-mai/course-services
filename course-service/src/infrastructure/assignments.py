@@ -1,6 +1,7 @@
+from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import ColumnElement, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.functions import count
 
@@ -49,13 +50,20 @@ class SqlAlchemyAssignmentRepository:
     async def list(
         self, principal: Principal, query: AssignmentQuery
     ) -> AssignmentPage:
+        return await self._page(query, visible_course_conditions(principal))
+
+    async def first_page(self, course_id: UUID) -> AssignmentPage:
+        return await self._page(AssignmentQuery(course_id=course_id), [])
+
+    async def _page(
+        self, query: AssignmentQuery, conditions: Sequence[ColumnElement[bool]]
+    ) -> AssignmentPage:
         assignment = models.Assignment
         course = models.Course
         course_join = assignment.course_id == course.id
 
-        conditions = visible_course_conditions(principal)
         if query.course_id is not None:
-            conditions.append(assignment.course_id == query.course_id)
+            conditions = [*conditions, assignment.course_id == query.course_id]
 
         total = await self.session.scalar(
             select(count())

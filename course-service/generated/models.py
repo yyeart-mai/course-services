@@ -25,19 +25,19 @@ class UUIDModel(RootModel[UUID]):
 
 
 class ServerId(RootModel[UUID]):
-    root: UUID = Field(..., description='Идентификатор, сформированный сервером.')
+    root: UUID = Field(..., description="Идентификатор, сформированный сервером.")
 
 
 class Timestamp(RootModel[AwareDatetime]):
     root: AwareDatetime = Field(
         ...,
-        description='Серверная временная метка ISO 8601 в UTC.',
-        examples=['2026-10-24T10:00:00Z'],
+        description="Серверная временная метка ISO 8601 в UTC.",
+        examples=["2026-10-24T10:00:00Z"],
     )
 
 
 class HttpUrl(RootModel[AnyUrl]):
-    root: AnyUrl = Field(..., description='Абсолютная HTTP(S)-ссылка.')
+    root: AnyUrl = Field(..., description="Абсолютная HTTP(S)-ссылка.")
 
 
 class CourseTitle(RootModel[constr(min_length=15, max_length=255)]):
@@ -49,20 +49,20 @@ class CourseDescription(RootModel[constr(min_length=32, max_length=4096)]):
 
 
 class CourseStatus(StrEnum):
-    DRAFT = 'DRAFT'
-    ACTIVE = 'ACTIVE'
-    CLOSED = 'CLOSED'
+    DRAFT = "DRAFT"
+    ACTIVE = "ACTIVE"
+    CLOSED = "CLOSED"
 
 
 class InitialCourseStatus(StrEnum):
-    DRAFT = 'DRAFT'
-    ACTIVE = 'ACTIVE'
-    CLOSED = 'CLOSED'
+    DRAFT = "DRAFT"
+    ACTIVE = "ACTIVE"
+    CLOSED = "CLOSED"
 
 
 class AssignmentText(RootModel[constr(min_length=1)]):
     root: constr(min_length=1) = Field(
-        ..., description='Непустой текст; дополнительных ограничений длины нет.'
+        ..., description="Непустой текст; дополнительных ограничений длины нет."
     )
 
 
@@ -73,53 +73,53 @@ class AttemptsLimit(RootModel[conint(ge=3, le=10)]):
 class Materials(RootModel[List[HttpUrl]]):
     root: List[HttpUrl] = Field(
         ...,
-        description='Список ссылок на материалы задания; [] означает отсутствие материалов.',
+        description="Список ссылок на материалы задания; [] означает отсутствие материалов.",
     )
 
 
 class SubmissionStatus(StrEnum):
-    SUBMITTED = 'SUBMITTED'
-    PROCESSING = 'PROCESSING'
-    COMPLETED = 'COMPLETED'
-    FAILED = 'FAILED'
+    SUBMITTED = "SUBMITTED"
+    PROCESSING = "PROCESSING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
 
 
 class ReviewMark(RootModel[confloat(ge=0.0, le=10.0)]):
     root: confloat(ge=0.0, le=10.0) = Field(
-        ..., description='Оценка от 0 до 10 включительно; дробные значения разрешены.'
+        ..., description="Оценка от 0 до 10 включительно; дробные значения разрешены."
     )
 
 
 class ReviewStatus(StrEnum):
-    PASSED = 'PASSED'
-    FAILED = 'FAILED'
+    PASSED = "PASSED"
+    FAILED = "FAILED"
 
 
 class CourseCreate(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     title: CourseTitle
     description: CourseDescription
     teacher_id: UUIDModel
-    status: Optional[InitialCourseStatus] = 'DRAFT'
+    status: Optional[InitialCourseStatus] = "DRAFT"
 
 
 class CoursePatch(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     title: Optional[CourseTitle] = None
     description: Optional[CourseDescription] = None
     teacher_id: Optional[UUID] = Field(
-        None, description='Только admin; передача professor возвращает 403.'
+        None, description="Только admin; передача professor возвращает 403."
     )
     status: Optional[CourseStatus] = None
 
 
 class CourseRead(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     id: ServerId
     title: CourseTitle
@@ -132,7 +132,7 @@ class CourseRead(BaseModel):
 
 class AssignmentCreate(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     title: AssignmentText
     description: AssignmentText
@@ -145,7 +145,7 @@ class AssignmentCreate(BaseModel):
 
 class AssignmentPatch(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     title: Optional[AssignmentText] = None
     description: Optional[AssignmentText] = None
@@ -157,7 +157,7 @@ class AssignmentPatch(BaseModel):
 
 class AssignmentRead(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     id: ServerId
     title: AssignmentText
@@ -173,30 +173,30 @@ class AssignmentRead(BaseModel):
 
 class SubmissionCreate(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     assignment_id: UUIDModel
     repository_url: AnyUrl = Field(
-        ..., description='Абсолютный URI репозитория с решением.'
+        ..., description="Абсолютный URI репозитория с решением."
     )
 
 
 class SubmissionRead(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     id: ServerId
     assignment_id: UUIDModel
-    student_id: UUID = Field(..., description='Автор сдачи, определяется по sub в JWT.')
+    student_id: UUID = Field(..., description="Автор сдачи, определяется по sub в JWT.")
     submitted_at: Timestamp
     review_id: UUID = Field(
-        ..., description='UUID текущего ревью; null, пока ревью отсутствует.'
+        ..., description="UUID текущего ревью; null, пока ревью отсутствует."
     )
     repository_url: AnyUrl
     status: SubmissionStatus
     artifacts_url: AnyUrl = Field(
         ...,
-        description='Абсолютная ссылка на GET /api/v1/submissions/{id}/artifacts\nтекущего сервиса, когда есть файлы; null, если файлов ещё нет.\nПолучение по ссылке требует того же Bearer JWT и проверки прав.\n',
+        description="Абсолютная ссылка на GET /api/v1/submissions/{id}/artifacts\nтекущего сервиса, когда есть файлы; null, если файлов ещё нет.\nПолучение по ссылке требует того же Bearer JWT и проверки прав.\n",
     )
     created_at: Timestamp
     updated_at: Timestamp
@@ -204,10 +204,10 @@ class SubmissionRead(BaseModel):
 
 class ReviewCreate(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     feedback: str = Field(
-        ..., description='Комментарий преподавателя; допускается пустая строка.'
+        ..., description="Комментарий преподавателя; допускается пустая строка."
     )
     mark: ReviewMark
     status: ReviewStatus
@@ -215,27 +215,27 @@ class ReviewCreate(BaseModel):
 
 class ReviewPatch(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     feedback: Optional[str] = Field(
-        None, description='Новый комментарий; пустая строка очищает его.'
+        None, description="Новый комментарий; пустая строка очищает его."
     )
     mark: Optional[ReviewMark] = None
     status: Optional[ReviewStatus] = None
 
 
 class Type(StrEnum):
-    auto = 'auto'
-    manual = 'manual'
+    auto = "auto"
+    manual = "manual"
 
 
 class ReviewRead(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     id: ServerId
     type: Type = Field(
-        ..., description='auto — предварительное ревью; manual — финальная оценка.'
+        ..., description="auto — предварительное ревью; manual — финальная оценка."
     )
     feedback: str
     mark: ReviewMark
@@ -246,29 +246,29 @@ class ReviewRead(BaseModel):
 
 class ArtifactRead(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     name: constr(min_length=1) = Field(
-        ..., description='Имя файла результата проверки.'
+        ..., description="Имя файла результата проверки."
     )
-    content_type: constr(min_length=1) = Field(..., description='MIME-тип файла.')
+    content_type: constr(min_length=1) = Field(..., description="MIME-тип файла.")
     download_url: HttpUrl
 
 
 class Pagination(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     offset: conint(ge=0)
     limit: conint(ge=1, le=100)
     total: conint(ge=0) = Field(
-        ..., description='Размер доступной отфильтрованной выборки до пагинации.'
+        ..., description="Размер доступной отфильтрованной выборки до пагинации."
     )
 
 
 class CoursePage(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     data: List[CourseRead] = Field(..., max_length=100)
     pagination: Pagination
@@ -276,7 +276,7 @@ class CoursePage(BaseModel):
 
 class AssignmentPage(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     data: List[AssignmentRead] = Field(..., max_length=100)
     pagination: Pagination
@@ -292,30 +292,30 @@ class Status(IntEnum):
 
 class Error1(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     code: constr(min_length=1) = Field(
-        ..., description='Стабильный машинный код из каталога ошибок.'
+        ..., description="Стабильный машинный код из каталога ошибок."
     )
     message: constr(min_length=1) = Field(
-        ..., description='Описание ошибки; клиент не должен разбирать его как код.'
+        ..., description="Описание ошибки; клиент не должен разбирать его как код."
     )
-    status: Status = Field(..., description='Совпадает с HTTP-кодом ответа.')
-    path: constr(pattern=r'^/api/v1/') = Field(
-        ..., description='Конкретный путь запроса без query string.'
+    status: Status = Field(..., description="Совпадает с HTTP-кодом ответа.")
+    path: constr(pattern=r"^/api/v1/") = Field(
+        ..., description="Конкретный путь запроса без query string."
     )
     request_id: UUID = Field(
-        ..., description='Идентификатор текущего запроса, сформированный сервером.'
+        ..., description="Идентификатор текущего запроса, сформированный сервером."
     )
 
 
 class Error(BaseModel):
     model_config = ConfigDict(
-        extra='forbid',
+        extra="forbid",
     )
     error: Error1
 
 
 class Sort(StrEnum):
-    created_at_asc = 'created_at:asc'
-    created_at_desc = 'created_at:desc'
+    created_at_asc = "created_at:asc"
+    created_at_desc = "created_at:desc"

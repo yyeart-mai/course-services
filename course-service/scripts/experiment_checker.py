@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from typing import AsyncIterator
+from typing import AsyncGenerator
 from uuid import uuid4
 
 import httpx
@@ -16,7 +16,7 @@ from src.core.config import get_settings
 
 
 @asynccontextmanager
-async def mock_url() -> AsyncIterator[str]:
+async def mock_url() -> AsyncGenerator[str]:
     with TemporaryDirectory() as tmp, socket.socket() as listener:
         db_path = Path(tmp) / "mock_checker.db"
         init_db(db_path)

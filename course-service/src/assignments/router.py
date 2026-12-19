@@ -21,6 +21,7 @@ from src.domain.assignments import (
     AssignmentValues,
 )
 from src.web.dependencies import (
+    Cache,
     Principal,
     get_uow_factory,
     require_roles,
@@ -38,9 +39,9 @@ assignments_router = APIRouter(prefix="/api/v1/assignments", tags=["Assignments"
     responses=documented_errors(401, 422),
     operation_id="list_assignments",
 )
-# The public query parameters are declared separately for FastAPI.
 # pylint: disable-next=too-many-arguments
 async def list_assignments(
+    cache: Cache,
     principal: Annotated[
         Principal, Depends(require_roles(Role.ADMIN, Role.PROFESSOR, Role.STUDENT))
     ],
@@ -53,7 +54,9 @@ async def list_assignments(
 ) -> AssignmentPage:
     query = AssignmentQuery(offset, limit, sort, course_id)
 
-    result = await assignments_use_case.list_assignments(uow_factory, principal, query)
+    result = await assignments_use_case.list_assignments(
+        uow_factory, principal, query, cache
+    )
 
     return AssignmentPage(
         data=[AssignmentRead.model_validate(assignment) for assignment in result.data],
@@ -78,6 +81,7 @@ def encode_created_assignment(assignment: Assignment) -> CreatedResponse:
     operation_id="create_assignment",
 )
 async def create_assignment(
+    cache: Cache,
     body: AssignmentCreate,
     principal: Annotated[Principal, Depends(require_roles(Role.ADMIN, Role.PROFESSOR))],
     uow_factory: Annotated[UnitOfWorkFactory, Depends(get_uow_factory)],
@@ -104,6 +108,9 @@ async def create_assignment(
         body_hash=body_hash,
         encode=encode_created_assignment,
     )
+
+    if cache:
+        await cache.invalidate_page(body.course_id)
 
     return JSONResponse(
         status_code=result.status,
@@ -139,6 +146,7 @@ async def get_assignment(
     operation_id="update_assignment",
 )
 async def update_assignment(
+    cache: Cache,
     assignment_id: Annotated[UUID, Path(alias="id")],
     body: AssignmentPatch,
     principal: Annotated[Principal, Depends(require_roles(Role.ADMIN, Role.PROFESSOR))],
@@ -165,6 +173,9 @@ async def update_assignment(
         changes,
     )
 
+    if cache:
+        await cache.invalidate_page(updated_assignment.course_id)
+
     return AssignmentRead.model_validate(updated_assignment)
 
 
@@ -175,10 +186,16 @@ async def update_assignment(
     operation_id="delete_assignment",
 )
 async def delete_assignment(
+    cache: Cache,
     assignment_id: Annotated[UUID, Path(alias="id")],
     principal: Annotated[Principal, Depends(require_roles(Role.ADMIN, Role.PROFESSOR))],
     uow_factory: Annotated[UnitOfWorkFactory, Depends(get_uow_factory)],
 ) -> Response:
-    await assignments_use_case.delete_assignment(uow_factory, assignment_id, principal)
+    course_id = await assignments_use_case.delete_assignment(
+        uow_factory, assignment_id, principal
+    )
+
+    if cache:
+        await cache.invalidate_page(course_id)
 
     return Response(status_code=204)

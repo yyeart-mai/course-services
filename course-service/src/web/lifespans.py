@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from src.core.config import get_settings
 from src.core.database import create_database
+from src.infrastructure.redis_store import create_redis
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +23,9 @@ async def lifespan_service_router(_app: FastAPI) -> AsyncGenerator[None]:
 async def lifespan_app(app: FastAPI) -> AsyncGenerator[None]:
     logger.debug("Lifespan (app) startup")
 
-    engine, sessions = create_database(get_settings().database_url)
+    settings = get_settings()
+    engine, sessions = create_database(settings.database_url)
+    app.state.redis = create_redis(settings)
 
     try:
         async with engine.connect() as conn:
@@ -33,4 +36,5 @@ async def lifespan_app(app: FastAPI) -> AsyncGenerator[None]:
 
     finally:
         logger.debug("Lifespan (app) shutdown")
+        await app.state.redis.aclose()
         await engine.dispose()

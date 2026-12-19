@@ -10,7 +10,7 @@ from src.application.idempotency import (
     find_replay,
     request_hash,
 )
-from src.application.ports import CourseRepository, UnitOfWorkFactory
+from src.application.ports import CatalogCache, CourseRepository, UnitOfWorkFactory
 from src.core.roles import Role
 from src.domain.courses import (
     Course,
@@ -26,9 +26,28 @@ async def get_course(
     uow_factory: UnitOfWorkFactory,
     course_id: UUID,
     principal: Principal,
+    cache: CatalogCache | None = None,
 ) -> Course:
+    if cache and (cached := await cache.get_course(course_id)):
+        if principal.role == Role.ADMIN:
+            return cached
+
+        async with uow_factory() as uow:
+            visible = await uow.courses.visibility(course_id, principal)
+        if visible is None:
+            raise ApplicationError("COURSE_NOT_FOUND", "Course not found")
+        if not visible:
+            raise ApplicationError("ACCESS_DENIED", "No access to this course")
+
+        return cached
+
     async with uow_factory() as uow:
-        return await require_course_access(uow.courses, course_id, principal)
+        course = await require_course_access(uow.courses, course_id, principal)
+
+    if cache:
+        await cache.set_course(course)
+
+    return course
 
 
 async def require_course_access(

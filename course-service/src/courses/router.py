@@ -19,6 +19,7 @@ from src.courses.schemas import (
 )
 from src.domain.courses import Course, CourseChanges, CourseQuery, CourseValues
 from src.web.dependencies import (
+    Cache,
     Principal,
     get_uow_factory,
     require_roles,
@@ -104,13 +105,14 @@ async def create_course(
     operation_id="get_course",
 )
 async def get_course(
+    cache: Cache,
     course_id: Annotated[UUID, Path(alias="id")],
     principal: Annotated[
         Principal, Depends(require_roles(Role.ADMIN, Role.PROFESSOR, Role.STUDENT))
     ],
     uow_factory: Annotated[UnitOfWorkFactory, Depends(get_uow_factory)],
 ) -> CourseRead:
-    course = await courses_use_case.get_course(uow_factory, course_id, principal)
+    course = await courses_use_case.get_course(uow_factory, course_id, principal, cache)
 
     return CourseRead.model_validate(course)
 
@@ -131,6 +133,7 @@ PATCH_REQUEST_BODY = {
     openapi_extra=PATCH_REQUEST_BODY,
 )
 async def update_course(
+    cache: Cache,
     course_id: Annotated[UUID, Path(alias="id")],
     request: Request,
     principal: Annotated[Principal, Depends(require_roles(Role.ADMIN, Role.PROFESSOR))],
@@ -157,6 +160,9 @@ async def update_course(
         uow_factory, course_id, principal, changes
     )
 
+    if cache:
+        await cache.invalidate_course(course_id)
+
     return CourseRead.model_validate(updated_course)
 
 
@@ -167,10 +173,14 @@ async def update_course(
     operation_id="delete_course",
 )
 async def delete_course(
+    cache: Cache,
     course_id: Annotated[UUID, Path(alias="id")],
     principal: Annotated[Principal, Depends(require_roles(Role.ADMIN, Role.PROFESSOR))],
     uow_factory: Annotated[UnitOfWorkFactory, Depends(get_uow_factory)],
 ) -> Response:
     await courses_use_case.delete_course(uow_factory, course_id, principal)
+
+    if cache:
+        await cache.invalidate_course(course_id, deleted=True)
 
     return Response(status_code=204)

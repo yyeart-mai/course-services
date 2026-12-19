@@ -9,7 +9,7 @@ from src.application.idempotency import (
     StoredResponse,
     find_replay,
 )
-from src.application.ports import UnitOfWork, UnitOfWorkFactory
+from src.application.ports import CatalogCache, UnitOfWork, UnitOfWorkFactory
 from src.core.roles import Role
 from src.domain.assignments import (
     Assignment,
@@ -46,12 +46,28 @@ async def list_assignments(
     uow_factory: UnitOfWorkFactory,
     principal: Principal,
     query: AssignmentQuery,
+    cache: CatalogCache | None = None,
 ) -> AssignmentPage:
+    course_id = query.course_id
+    if not cache or not course_id or query != AssignmentQuery(course_id=course_id):
+        async with uow_factory() as uow:
+            return await uow.assignments.list(principal, query)
+
+    cached = await cache.get_page(course_id)
     async with uow_factory() as uow:
-        return await uow.assignments.list(principal, query)
+        if cached is not None:
+            if not await uow.courses.visibility(course_id, principal):
+                return AssignmentPage([], 0)
+            return cached
+
+        page = await uow.assignments.list(principal, query)
+        if not page.total and not await uow.courses.visibility(course_id, principal):
+            return page
+
+    await cache.set_page(course_id, page)
+    return page
 
 
-# Keep the create values, idempotency inputs, and response encoder explicit.
 # pylint: disable-next=too-many-arguments
 async def create_assignment(
     uow_factory: UnitOfWorkFactory,
@@ -124,12 +140,14 @@ async def delete_assignment(
     uow_factory: UnitOfWorkFactory,
     assignment_id: UUID,
     principal: Principal,
-) -> None:
+) -> UUID:
     if principal.role not in (Role.ADMIN, Role.PROFESSOR):
         raise ApplicationError("ACCESS_DENIED", "No access to this operation")
 
     async with uow_factory() as uow:
-        await require_assignment_access(uow, assignment_id, principal, lock=True)
+        assignment = await require_assignment_access(
+            uow, assignment_id, principal, lock=True
+        )
 
         has_submissions = await uow.assignments.has_submissions(assignment_id)
         if has_submissions:
@@ -140,3 +158,4 @@ async def delete_assignment(
         await uow.assignments.delete(assignment_id)
 
         await uow.commit()
+        return assignment.course_id

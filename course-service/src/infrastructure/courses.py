@@ -1,7 +1,7 @@
 from typing import cast
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.functions import count
 
@@ -41,6 +41,26 @@ class SqlAlchemyCourseRepository:
             return None
 
         return to_domain(course)
+
+    async def latest_active(self, limit: int) -> list[Course]:
+        rows = await self.session.scalars(
+            select(models.Course)
+            .where(models.Course.status == "ACTIVE")
+            .order_by(models.Course.created_at.desc(), models.Course.id)
+            .limit(limit)
+        )
+        return [to_domain(row) for row in rows]
+
+    async def visibility(self, course_id: UUID, principal: Principal) -> bool | None:
+        visible = and_(true(), *visible_course_conditions(principal))
+        return cast(
+            bool | None,
+            await self.session.scalar(
+                select(visible)
+                .select_from(models.Course)
+                .where(models.Course.id == course_id)
+            ),
+        )
 
     async def is_enrolled(self, student_id: UUID, course_id: UUID) -> bool:
         enrollment = await self.session.get(models.Enrollment, (student_id, course_id))

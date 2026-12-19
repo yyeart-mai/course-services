@@ -9,7 +9,6 @@ from src.application.errors import ApplicationError
 
 
 class ErrorDetail(BaseModel):
-
     code: str
     message: str
     status: int
@@ -18,7 +17,6 @@ class ErrorDetail(BaseModel):
 
 
 class ErrorEnvelope(BaseModel):
-
     error: ErrorDetail
 
 
@@ -27,6 +25,10 @@ def documented_errors(*statuses: int) -> dict[int | str, dict[str, Any]]:
         status: {"model": ErrorEnvelope} for status in statuses
     }
     if 401 in errors:
+        errors[429] = {
+            "model": ErrorEnvelope,
+            "headers": {"Retry-After": {"schema": {"type": "integer"}}},
+        }
         errors[401]["headers"] = {"WWW-Authenticate": {"schema": {"type": "string"}}}
     return errors
 
@@ -45,8 +47,10 @@ def documented_created(*error_statuses: int) -> dict[int | str, dict[str, Any]]:
 
 
 class ApiError(Exception):
-
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(
+        self, status: int, code: str, message: str, *, retry_after: int | None = None
+    ):
+        self.retry_after = retry_after
         self.status = status
         self.code = code
         self.message = message
@@ -72,7 +76,10 @@ def error_response(
 
 
 async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
-    return error_response(request, exc.status, exc.code, exc.message)
+    response = error_response(request, exc.status, exc.code, exc.message)
+    if exc.retry_after is not None:
+        response.headers["Retry-After"] = str(exc.retry_after)
+    return response
 
 
 async def validation_error_handler(

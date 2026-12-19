@@ -7,7 +7,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class AppSettings(BaseSettings):
-
     title: str = "Course service title"
     description: str = "Course service description"
     summary: str = "Course service summary"
@@ -17,14 +16,16 @@ class AppSettings(BaseSettings):
 
 @final
 class Settings(BaseSettings):
-
     app: AppSettings
     database_url: str
+    redis_url: str = "redis://127.0.0.1:6379/0"
+    cache_enabled: bool = True
+    rate_limit: int = Field(default=60, gt=0)
     jwt_secret: SecretStr
     checker_url: AnyHttpUrl
     checker_timeout_seconds: float = Field(default=5.0, gt=0)
     checker_max_concurrency: int = Field(default=5, ge=1)
-    worker_poll_interval_seconds: float = Field(default=1.0, gt=0)
+    worker_poll_interval_seconds: int = Field(default=1, ge=1)
     worker_lease_seconds: float = Field(default=30.0, gt=0)
     checker_max_attempts: int = Field(default=3, ge=1)
     webhook_secret: SecretStr = Field(min_length=1)

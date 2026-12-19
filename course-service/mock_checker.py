@@ -4,7 +4,7 @@ import sqlite3
 import time
 from contextlib import asynccontextmanager, closing, suppress
 from pathlib import Path
-from typing import Annotated, AsyncIterator, Literal
+from typing import Annotated, AsyncGenerator, Literal
 from uuid import UUID
 
 import httpx
@@ -32,7 +32,7 @@ def init_db(db_path: Path) -> None:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     settings = get_settings()
     await asyncio.to_thread(init_db, settings.mock_checker_db_path)
 

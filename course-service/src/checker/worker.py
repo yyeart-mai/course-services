@@ -9,11 +9,8 @@ from src.application.checker import process_claimed_job as process_claimed_use_c
 from src.application.errors import CheckerFailure
 from src.checker.circuit_breaker import CircuitBreaker
 from src.checker.client import HttpChecker
-from src.checker.queue import (
-    claim_next_job,
-    recover_expired_jobs,
-)
-from src.core.config import Settings, get_settings
+from src.checker.queue import claim_next_job
+from src.core.config import Settings
 from src.core.database import create_database
 from src.domain.check_jobs import ClaimedJob
 from src.infrastructure.uow import SqlAlchemyUnitOfWork
@@ -38,83 +35,62 @@ async def process_job(
     )
 
 
-async def _process_and_release(
-    claimed: tuple[UUID, int, UUID, str],
-    sessions: async_sessionmaker[AsyncSession],
-    client: httpx.AsyncClient,
-    settings: Settings,
-    slots: asyncio.Semaphore,
-    cb: CircuitBreaker,
-    generation: int,
-) -> None:
-    try:
-        error = await process_job(claimed, sessions, client, settings)
-        if error is not None and error.retryable:
-            cb.record_failure(generation)
-        else:
-            cb.record_success(generation)
-    finally:
-        cb.release(generation)
-        slots.release()
+class CheckWorker:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.engine, self.sessions = create_database(settings.database_url)
+        self.client = httpx.AsyncClient(timeout=settings.checker_timeout_seconds)
+        self.slots = asyncio.Semaphore(settings.checker_max_concurrency)
+        self.cb = CircuitBreaker(
+            settings.checker_cb_failure_threshold, settings.checker_cb_recovery_seconds
+        )
 
+    async def close(self) -> None:
+        await self.client.aclose()
+        await self.engine.dispose()
 
-async def run_worker() -> None:
-    settings = get_settings()
-    engine, sessions = create_database(settings.database_url)
-    slots = asyncio.Semaphore(settings.checker_max_concurrency)
-    cb = CircuitBreaker(
-        settings.checker_cb_failure_threshold, settings.checker_cb_recovery_seconds
-    )
+    async def dispatch(self) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            for _ in range(self.settings.checker_max_concurrency):
+                if self.slots.locked():
+                    break
 
-    try:
-        async with httpx.AsyncClient(
-            timeout=settings.checker_timeout_seconds
-        ) as client:
-            async with asyncio.TaskGroup() as tasks:
-                while True:
-                    await recover_expired_jobs(sessions, settings.checker_max_attempts)
+                await self.slots.acquire()
 
-                    await slots.acquire()
-                    generation = cb.try_acquire()
-                    if generation is None:
-                        slots.release()
-                        await asyncio.sleep(settings.worker_poll_interval_seconds)
-                        continue
+                generation = self.cb.try_acquire()
+                if generation is None:
+                    self.slots.release()
+                    break
 
-                    try:
-                        claimed = await claim_next_job(
-                            sessions,
-                            settings.worker_lease_seconds,
-                        )
-                    except BaseException:
-                        cb.release(generation)
-                        slots.release()
-                        raise
-
-                    if claimed is None:
-                        cb.release(generation)
-                        slots.release()
-                        await asyncio.sleep(settings.worker_poll_interval_seconds)
-                        continue
-
-                    tasks.create_task(
-                        _process_and_release(
-                            claimed,
-                            sessions,
-                            client,
-                            settings,
-                            slots,
-                            cb,
-                            generation,
-                        )
+                try:
+                    claimed = await claim_next_job(
+                        self.sessions, self.settings.worker_lease_seconds
                     )
-    finally:
-        await engine.dispose()
 
+                except BaseException:
+                    self.cb.release(generation)
+                    self.slots.release()
+                    raise
 
-if __name__ == "__main__":
-    try:
-        asyncio.run(run_worker())
+                if claimed is None:
+                    self.cb.release(generation)
+                    self.slots.release()
+                    break
 
-    except KeyboardInterrupt:
-        ...
+                tasks.create_task(self._send(claimed, generation))
+
+    async def _send(
+        self, claimed: tuple[UUID, int, UUID, str], generation: int
+    ) -> None:
+        try:
+            error = await process_job(
+                claimed, self.sessions, self.client, self.settings
+            )
+            if error is not None and error.retryable:
+                self.cb.record_failure(generation)
+            else:
+                self.cb.record_success(generation)
+
+        finally:
+            self.cb.release(generation)
+            self.slots.release()

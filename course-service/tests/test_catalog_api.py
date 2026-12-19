@@ -1,15 +1,16 @@
 import asyncio
+import hmac
 import os
 import socket
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier
-from typing import Any
+from typing import Any, AsyncGenerator
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -26,20 +27,24 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mock_checker import app as mock_checker_app
+from mock_checker import get_pending_deliveries, init_db
 from src.application.idempotency import IdempotencyScope, StoredResponse
 from src.assignments.router import assignments_router
-from src.checker import worker as checker_worker
 from src.checker.client import (
     call_checker,
 )
 from src.checker.queue import (
     claim_next_job,
     finish_failure,
-    finish_success,
     recover_expired_jobs,
 )
-from src.checker.schemas import ArtifactResult, AutoReviewResult, CheckResult
-from src.checker.worker import process_job
+from src.checker.router import checker_router
+from src.checker.schemas import (
+    ArtifactResult,
+    AutoReviewResult,
+    CheckCompletedWebhook,
+)
+from src.checker.worker import CheckWorker, process_job
 from src.core.config import get_settings
 from src.core.database import create_database
 from src.core.models import CheckJob, Enrollment, IdempotencyRecord, Submission, User
@@ -101,7 +106,7 @@ def api(test_database_url: str) -> Iterator[tuple[TestClient, dict[str, UUID]]]:
     asyncio.run(prepare())
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         engine, sessions = create_database(test_database_url)
         app.state.session_factory = sessions
         try:
@@ -111,7 +116,7 @@ def api(test_database_url: str) -> Iterator[tuple[TestClient, dict[str, UUID]]]:
 
     app = create_app(
         get_settings(),
-        (courses_router, assignments_router, submissions_router),
+        (courses_router, assignments_router, submissions_router, checker_router),
         lifespan=lifespan,
     )
     with TestClient(app) as client:
@@ -151,6 +156,16 @@ def create_assignment_body(course_id: UUID) -> dict[str, Any]:
 
 def post_headers(user_id: UUID, role: str) -> dict[str, str]:
     return {**auth(user_id, role), "Idempotency-Key": str(uuid4())}
+
+
+def deliver_webhook(client: TestClient, body: bytes) -> httpx.Response:
+    secret = get_settings().webhook_secret.get_secret_value().encode()
+    signature = hmac.new(secret, body, "sha256").hexdigest()
+    return client.post(
+        "/webhooks/check-completed",
+        content=body,
+        headers={"X-Webhook-Signature": signature, "Content-Type": "application/json"},
+    )
 
 
 def prepare_submission(
@@ -1180,9 +1195,10 @@ def test_auto_review_artifacts_and_manual_priority(
                     sessions, get_settings().worker_lease_seconds
                 )
                 assert claimed is not None
-                job_id, attempt, claimed_id, _ = claimed
+                job_id, _, claimed_id, _ = claimed
                 assert claimed_id == expected_id
-                result = CheckResult(
+                result = CheckCompletedWebhook(
+                    job_id=job_id,
                     submission_id=expected_id,
                     status="COMPLETED",
                     review=AutoReviewResult(
@@ -1190,7 +1206,12 @@ def test_auto_review_artifacts_and_manual_priority(
                     ),
                     artifacts=[artifact],
                 )
-                assert await finish_success(sessions, job_id, attempt, result)
+                assert (
+                    deliver_webhook(
+                        client, result.model_dump_json().encode()
+                    ).status_code
+                    == 200
+                )
         finally:
             await engine.dispose()
 
@@ -1264,23 +1285,15 @@ def test_checker_and_manual_patch_race_keeps_manual_review(
     claimed = asyncio.run(claim())
     barrier = Barrier(3)
 
-    def checker_finishes() -> bool:
-        async def finish() -> bool:
-            engine, sessions = create_database(test_database_url)
-            try:
-                result = CheckResult(
-                    submission_id=submission_id,
-                    status="COMPLETED",
-                    review=AutoReviewResult(
-                        feedback="Automatic", mark=8.25, status="PASSED"
-                    ),
-                )
-                return await finish_success(sessions, claimed[0], claimed[1], result)
-            finally:
-                await engine.dispose()
-
+    def checker_finishes() -> int:
+        result = CheckCompletedWebhook(
+            job_id=claimed[0],
+            submission_id=submission_id,
+            status="COMPLETED",
+            review=AutoReviewResult(feedback="Automatic", mark=8.25, status="PASSED"),
+        )
         barrier.wait(timeout=5)
-        return asyncio.run(finish())
+        return deliver_webhook(client, result.model_dump_json().encode()).status_code
 
     def professor_patches() -> Any:
         barrier.wait(timeout=5)
@@ -1294,7 +1307,7 @@ def test_checker_and_manual_patch_race_keeps_manual_review(
         checker = executor.submit(checker_finishes)
         professor = executor.submit(professor_patches)
         barrier.wait(timeout=5)
-        assert checker.result(timeout=10)
+        assert checker.result(timeout=10) == 200
         assert professor.result(timeout=10).status_code == 200
 
     final = client.get(review_path, headers=auth(ids["student"], "student"))
@@ -1306,7 +1319,10 @@ def test_checker_and_manual_patch_race_keeps_manual_review(
 
 
 def test_checker_success_finishes_job(
-    api: tuple[TestClient, dict[str, UUID]], test_database_url: str
+    api: tuple[TestClient, dict[str, UUID]],
+    test_database_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, ids = api
     _, assignment_id = prepare_submission(client, ids, test_database_url)
@@ -1331,21 +1347,37 @@ def test_checker_success_finishes_job(
             job_id, claim_attempt, claimed_submission_id, repository_url = claimed
             assert claimed_submission_id == submission_id
 
+            db_path = tmp_path / "checker.db"
+            init_db(db_path)
+            settings = get_settings().model_copy(
+                update={"mock_checker_db_path": db_path}
+            )
+            monkeypatch.setitem(
+                mock_checker_app.dependency_overrides, get_settings, lambda: settings
+            )
             transport = httpx.ASGITransport(app=mock_checker_app)
             async with httpx.AsyncClient(
                 transport=transport, base_url="http://checker.test"
             ) as checker_client:
-                result = await call_checker(
+                await call_checker(
                     checker_client,
                     "http://checker.test/check",
+                    job_id,
                     claimed_submission_id,
                     repository_url,
                 )
 
-            assert result.submission_id == submission_id
-            assert result.status == "COMPLETED"
-            assert await finish_success(sessions, job_id, claim_attempt, result)
-            assert not await finish_success(sessions, job_id, claim_attempt, result)
+            [(stored_job_id, body)] = get_pending_deliveries(db_path)
+            assert stored_job_id == str(job_id)
+            assert (
+                CheckCompletedWebhook.model_validate_json(body).submission_id
+                == submission_id
+            )
+            async with sessions() as session:
+                job = await session.get(CheckJob, job_id)
+                assert job is not None and job.status == "RUNNING"
+            assert deliver_webhook(client, body.encode()).status_code == 200
+            assert deliver_webhook(client, body.encode()).status_code == 200
 
             async with sessions() as session:
                 job = await session.get(CheckJob, job_id)
@@ -1353,7 +1385,7 @@ def test_checker_success_finishes_job(
                 assert job is not None
                 assert submission is not None
                 assert job.status == "DONE"
-                assert job.attempts == 1
+                assert job.attempts == claim_attempt == 1
                 assert job.leased_until is None
                 assert submission.status == "COMPLETED"
         finally:
@@ -1390,14 +1422,21 @@ def test_checker_persists_nonempty_artifacts(
                 sessions, get_settings().worker_lease_seconds
             )
             assert claimed is not None
-            job_id, attempt, claimed_submission_id, _ = claimed
+            job_id, _, claimed_submission_id, _ = claimed
             assert claimed_submission_id == submission_id
-            result = CheckResult(
+            result = CheckCompletedWebhook(
+                job_id=job_id,
                 submission_id=submission_id,
                 status="COMPLETED",
                 artifacts=[artifact],
             )
-            assert await finish_success(sessions, job_id, attempt, result)
+            body = result.model_dump_json().encode()
+            assert (
+                client.post("/webhooks/check-completed", content=body).status_code
+                == 403
+            )
+            assert deliver_webhook(client, body).status_code == 200
+            assert deliver_webhook(client, body).status_code == 200
         finally:
             await engine.dispose()
 
@@ -1580,7 +1619,7 @@ def test_recover_expired_jobs(
     asyncio.run(check())
 
 
-def test_recovered_job_rejects_stale_success(
+def test_recovered_job_accepts_late_webhook(
     api: tuple[TestClient, dict[str, UUID]], test_database_url: str
 ) -> None:
     client, ids = api
@@ -1610,22 +1649,25 @@ def test_recovered_job_rejects_stale_success(
                 job.leased_until = datetime.now(timezone.utc) - timedelta(days=1)
 
             assert await recover_expired_jobs(sessions, max_attempts=3) == 1
-            stale_result = CheckResult(submission_id=submission_id, status="COMPLETED")
-            assert not await finish_success(sessions, job_id, old_attempt, stale_result)
-
             reclaimed = await claim_next_job(sessions, lease_seconds=60)
             assert reclaimed is not None
             assert reclaimed[:3] == (job_id, old_attempt + 1, submission_id)
-            assert not await finish_success(sessions, job_id, old_attempt, stale_result)
+            result = CheckCompletedWebhook(
+                job_id=job_id, submission_id=submission_id, status="COMPLETED"
+            )
+            assert (
+                deliver_webhook(client, result.model_dump_json().encode()).status_code
+                == 200
+            )
 
             async with sessions() as session:
                 job = await session.get(CheckJob, job_id)
                 submission = await session.get(Submission, submission_id)
                 assert job is not None
                 assert submission is not None
-                assert job.status == "RUNNING"
+                assert job.status == "DONE"
                 assert job.attempts == old_attempt + 1
-                assert submission.status == "PROCESSING"
+                assert submission.status == "COMPLETED"
         finally:
             await engine.dispose()
 
@@ -1633,7 +1675,7 @@ def test_recovered_job_rejects_stale_success(
 
 
 @asynccontextmanager
-async def live_mock_checker(app: FastAPI = mock_checker_app) -> AsyncIterator[str]:
+async def live_mock_checker(app: FastAPI = mock_checker_app) -> AsyncGenerator[str]:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -1657,9 +1699,9 @@ async def live_mock_checker(app: FastAPI = mock_checker_app) -> AsyncIterator[st
 @pytest.mark.parametrize(
     ("query", "timeout", "job_status", "submission_status", "error_code"),
     [
-        ("", 1.0, "DONE", "COMPLETED", None),
+        ("", 1.0, "RUNNING", "PROCESSING", None),
         ("?fail=true", 1.0, "PENDING", "SUBMITTED", "UPSTREAM_503"),
-        ("?delay_seconds=0.3", 0.05, "PENDING", "SUBMITTED", "TIMEOUT"),
+        ("?timeout=true", 0.05, "PENDING", "SUBMITTED", "TIMEOUT"),
     ],
 )
 def test_process_job_with_mock(
@@ -1694,16 +1736,20 @@ def test_process_job_with_mock(
             job_id, attempt, claimed_submission_id, _ = claimed
             assert claimed_submission_id == submission_id
 
-            async with live_mock_checker() as checker_url:
-                settings = get_settings().model_copy(
-                    update={
-                        "checker_url": f"{checker_url}{query}",
-                        "checker_timeout_seconds": timeout,
-                    }
-                )
-                async with httpx.AsyncClient(timeout=timeout) as checker_client:
-                    before_processing = datetime.now(timezone.utc)
-                    await process_job(claimed, sessions, checker_client, settings)
+            async def checker_response(request: httpx.Request) -> httpx.Response:
+                assert request.headers["Idempotency-Key"] == str(job_id)
+                if query == "?timeout=true":
+                    await asyncio.sleep(0.3)
+                return httpx.Response(503 if query == "?fail=true" else 202)
+
+            settings = get_settings().model_copy(
+                update={"checker_timeout_seconds": timeout}
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(checker_response)
+            ) as checker_client:
+                before_processing = datetime.now(timezone.utc)
+                await process_job(claimed, sessions, checker_client, settings)
 
             async with sessions() as session:
                 job = await session.get(CheckJob, job_id)
@@ -1712,7 +1758,7 @@ def test_process_job_with_mock(
                 assert submission is not None
                 assert job.status == job_status
                 assert job.attempts == attempt == 1
-                assert job.leased_until is None
+                assert (job.leased_until is not None) == (job_status == "RUNNING")
                 assert job.last_error == error_code
                 assert submission.status == submission_status
                 if job_status == "PENDING":
@@ -1743,7 +1789,6 @@ async def wait_for_completed_jobs(database_url: str, expected: int) -> None:
 def test_submission_reaches_completed_via_worker(
     api: tuple[TestClient, dict[str, UUID]],
     test_database_url: str,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, ids = api
     _, assignment_id = prepare_submission(client, ids, test_database_url)
@@ -1760,22 +1805,33 @@ def test_submission_reaches_completed_via_worker(
     assert created.json()["status"] == "SUBMITTED"
 
     async def check() -> None:
-        async with live_mock_checker() as checker_url:
+        checker_app = FastAPI()
+
+        @checker_app.post("/check", status_code=202)
+        async def accept(payload: dict[str, str]) -> None:
+            result = CheckCompletedWebhook(
+                job_id=UUID(payload["job_id"]),
+                submission_id=UUID(payload["submission_id"]),
+                status="COMPLETED",
+            )
+            response = await asyncio.to_thread(
+                deliver_webhook, client, result.model_dump_json().encode()
+            )
+            assert response.status_code == 200
+
+        async with live_mock_checker(checker_app) as checker_url:
             settings = get_settings().model_copy(
                 update={
                     "database_url": test_database_url,
                     "checker_url": checker_url,
-                    "worker_poll_interval_seconds": 0.01,
                 }
             )
-            monkeypatch.setattr(checker_worker, "get_settings", lambda: settings)
-            task = asyncio.create_task(checker_worker.run_worker())
+            worker = CheckWorker(settings)
             try:
+                await worker.dispatch()
                 await wait_for_completed_jobs(test_database_url, 1)
             finally:
-                task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
+                await worker.close()
 
     asyncio.run(check())
     result = client.get(
@@ -1789,7 +1845,6 @@ def test_submission_reaches_completed_via_worker(
 def test_worker_limits_parallel_checker_calls(
     api: tuple[TestClient, dict[str, UUID]],
     test_database_url: str,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, ids = api
     _, assignment_id = prepare_submission(client, ids, test_database_url)
@@ -1811,8 +1866,8 @@ def test_worker_limits_parallel_checker_calls(
         active = 0
         peak = 0
 
-        @checker_app.post("/check")
-        async def check_request(payload: dict[str, str]) -> dict[str, str]:
+        @checker_app.post("/check", status_code=202)
+        async def check_request(payload: dict[str, str]) -> None:
             nonlocal active, peak
             active += 1
             peak = max(peak, active)
@@ -1822,7 +1877,15 @@ def test_worker_limits_parallel_checker_calls(
                 await release.wait()
             finally:
                 active -= 1
-            return {"submission_id": payload["submission_id"], "status": "COMPLETED"}
+            result = CheckCompletedWebhook(
+                job_id=UUID(payload["job_id"]),
+                submission_id=UUID(payload["submission_id"]),
+                status="COMPLETED",
+            )
+            response = await asyncio.to_thread(
+                deliver_webhook, client, result.model_dump_json().encode()
+            )
+            assert response.status_code == 200
 
         async with live_mock_checker(checker_app) as checker_url:
             settings = get_settings().model_copy(
@@ -1830,22 +1893,22 @@ def test_worker_limits_parallel_checker_calls(
                     "database_url": test_database_url,
                     "checker_url": checker_url,
                     "checker_max_concurrency": 2,
-                    "worker_poll_interval_seconds": 0.01,
                 }
             )
-            monkeypatch.setattr(checker_worker, "get_settings", lambda: settings)
-            task = asyncio.create_task(checker_worker.run_worker())
+            worker = CheckWorker(settings)
             try:
-                await asyncio.wait_for(two_started.wait(), timeout=5)
-                await asyncio.sleep(0.05)
-                assert peak == 2
-                release.set()
+                async with asyncio.TaskGroup() as tasks:
+                    tasks.create_task(worker.dispatch())
+                    try:
+                        await asyncio.wait_for(two_started.wait(), timeout=5)
+                        await asyncio.wait_for(worker.dispatch(), timeout=5)
+                        assert peak == 2
+                    finally:
+                        release.set()
+                await worker.dispatch()
                 await wait_for_completed_jobs(test_database_url, 3)
             finally:
-                release.set()
-                task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
+                await worker.close()
 
         assert peak == 2
 

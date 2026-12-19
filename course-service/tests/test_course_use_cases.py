@@ -17,7 +17,7 @@ from src.application.courses import (
     get_course,
     update_course,
 )
-from src.application.errors import ApplicationError
+from src.application.errors import ApplicationError, CheckerFailure
 from src.application.idempotency import (
     CreatedResponse,
     IdempotencyScope,
@@ -41,7 +41,7 @@ from src.domain.assignments import (
     AssignmentQuery,
     AssignmentValues,
 )
-from src.domain.check_jobs import CheckCompletion, CheckJob, ClaimedJob
+from src.domain.check_jobs import CheckJob, ClaimedJob
 from src.domain.courses import (
     Course,
     CourseChanges,
@@ -71,6 +71,12 @@ class FakeCourseRepository:
 
     async def get(self, course_id: UUID, *, lock: bool = False) -> Course | None:
         return self.courses.get(course_id)
+
+    async def visibility(self, course_id: UUID, principal: Principal) -> bool | None:
+        raise NotImplementedError
+
+    async def latest_active(self, limit: int) -> list[Course]:
+        raise NotImplementedError
 
     async def is_enrolled(self, student_id: UUID, course_id: UUID) -> bool:
         return (student_id, course_id) in self.students
@@ -144,6 +150,9 @@ class FakeIdempotencyRepository:
 
 
 class FakeAssignmentRepository:
+    async def first_page(self, course_id: UUID) -> AssignmentPage:
+        raise NotImplementedError
+
     async def get(
         self, assignment_id: UUID, *, lock: bool = False
     ) -> Assignment | None:
@@ -634,7 +643,7 @@ async def test_create_review_rejects_existing_auto_review(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("current", [True, False], ids=["current", "stale"])
-async def test_checker_mismatched_submission_respects_attempt(
+async def test_checker_permanent_failure_respects_attempt(
     submission: Submission, current: bool
 ) -> None:
     outbox = AsyncMock(spec=FakeCheckJobOutbox)
@@ -649,13 +658,18 @@ async def test_checker_mismatched_submission_respects_attempt(
     )
     checker = Mock()
     checker.check = AsyncMock(
-        return_value=CheckCompletion(uuid4(), "COMPLETED", None, [])
+        side_effect=CheckerFailure("INVALID_CHECKER_RESPONSE", retryable=False)
     )
     now = Mock(return_value=submission.submitted_at)
 
-    await process_claimed_job(lambda: uow, checker, claimed, max_attempts=3, now=now)
+    failure = await process_claimed_job(
+        lambda: uow, checker, claimed, max_attempts=3, now=now
+    )
+    assert failure is not None and not failure.retryable
 
-    checker.check.assert_awaited_once_with(submission.id, submission.repository_url)
+    checker.check.assert_awaited_once_with(
+        claimed.job_id, submission.id, submission.repository_url
+    )
     outbox.mark_done.assert_not_awaited()
     submissions.add_artifacts.assert_not_awaited()
     if current:
@@ -665,7 +679,6 @@ async def test_checker_mismatched_submission_respects_attempt(
         submissions.set_status.assert_awaited_once_with(submission.id, "FAILED")
         assert uow.committed
     else:
-        now.assert_not_called()
         outbox.record_failure.assert_not_awaited()
         submissions.set_status.assert_not_awaited()
         assert not uow.committed

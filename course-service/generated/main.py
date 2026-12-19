@@ -31,23 +31,23 @@ from .models import (
 )
 
 app = FastAPI(
-    title='Course service API',
-    version='1.0.0',
-    description='Контракт учебного сервиса курсов, заданий и сдач решений.\nЭто целевой контракт; наличие операции здесь не означает её реализацию.\n\nПользователь определяется по внешнему JWT (sub — UUID пользователя,\nrole — admin, professor или student). Управление пользователями, выдача\nтокенов и запись на курсы находятся за границами этого API.\nAdmin управляет всеми курсами и заданиями, но не имеет доступа к сдачам,\nревью и артефактам. Professor работает только со своими курсами и их\nзаданиями/сдачами. Student читает свои курсы и задания, отправляет решения\nи читает только собственные сдачи, ревью и артефакты.\n\nDRAFT виден admin и назначенному professor. ACTIVE и CLOSED видны также\nзаписанным студентам. Новые сдачи разрешены только для ACTIVE в интервале\n[date_start 00:00, день после date_end 00:00) в Europe/Moscow.\nПреподаватель может оценивать в любое время. Поля date_start/date_end\nсодержат календарные даты; временные метки ответов — ISO 8601 в UTC.\n\nНа пару student + assignment разрешено attempts_limit попыток (3–10,\nпо умолчанию 3). Все созданные сдачи, включая FAILED, расходуют попытку.\nОтклонённые запросы не расходуют попытки. Проверка лимита и создание\nсдачи атомарны. Сдачи нельзя изменять или удалять через этот API.\n\nВсе POST требуют Idempotency-Key (UUID). Ключ ограничен пользователем,\nHTTP-методом и конкретным путём операции, включая идентификатор ресурса.\nПовтор с семантически тем же JSON возвращает исходный HTTP-код, тело\nи Location, не создаёт ресурс и не расходует попытку. Перестановка ключей\nJSON не меняет содержимое запроса. Иное содержимое с тем же ключом — 409.\nПосле аутентификации, проверки текущих прав и формата запроса повтор\nраспознаётся до повторной проверки дедлайна, статуса курса, лимита попыток\nи наличия ревью. Ключ закрепляется за успешно созданным ресурсом;\nотклонённый запрос не закрепляет ключ. Одновременные одинаковые запросы\nдают один результат. Контракт не устанавливает срок истечения ключа.\n\nОдна сдача имеет не более одного текущего Review. Внешняя автоматическая\nпроверка может создать type=auto. Professor создаёт отсутствующее ревью\nчерез POST либо меняет существующее через PATCH; результат имеет\ntype=manual. Автоматика не перезаписывает manual-review, включая гонку\nс ручным оцениванием. Финальным считается только manual-review.\nЛучшей считается сдача с максимальным mark среди manual-review студента\nпо заданию; при равенстве выбирается более поздний submitted_at, затем\nбольший id для однозначности. Без manual-review финального результата нет.\nОтдельный маршрут лучшего результата не предусмотрен.\n\nАртефакты — файлы результатов внешней проверки. Этот API только возвращает\nих метаданные и ссылки. Файлы решения студента передаются через\nrepository_url; загрузка файлов и внутренний API проверяющего сервиса\nв контракт не входят. Ссылки на артефакты выдаются после проверки доступа.\n\nОшибки имеют application/json и оболочку error. Неверный ввод — 422,\nотсутствие токена — 401, запрет роли или доступа к объекту — 403,\nотсутствие ресурса или связанного объекта — 404, бизнес-конфликт — 409.\nПроверка прав роли выполняется до поиска объекта; при существующем\nнедоступном объекте возвращается 403, при отсутствующем — 404.\n',
-    servers=[{'url': 'http://127.0.0.1:8888', 'description': 'Локальная разработка'}],
+    title="Course service API",
+    version="1.0.0",
+    description="Контракт учебного сервиса курсов, заданий и сдач решений.\nЭто целевой контракт; наличие операции здесь не означает её реализацию.\n\nПользователь определяется по внешнему JWT (sub — UUID пользователя,\nrole — admin, professor или student). Управление пользователями, выдача\nтокенов и запись на курсы находятся за границами этого API.\nAdmin управляет всеми курсами и заданиями, но не имеет доступа к сдачам,\nревью и артефактам. Professor работает только со своими курсами и их\nзаданиями/сдачами. Student читает свои курсы и задания, отправляет решения\nи читает только собственные сдачи, ревью и артефакты.\n\nDRAFT виден admin и назначенному professor. ACTIVE и CLOSED видны также\nзаписанным студентам. Новые сдачи разрешены только для ACTIVE в интервале\n[date_start 00:00, день после date_end 00:00) в Europe/Moscow.\nПреподаватель может оценивать в любое время. Поля date_start/date_end\nсодержат календарные даты; временные метки ответов — ISO 8601 в UTC.\n\nНа пару student + assignment разрешено attempts_limit попыток (3–10,\nпо умолчанию 3). Все созданные сдачи, включая FAILED, расходуют попытку.\nОтклонённые запросы не расходуют попытки. Проверка лимита и создание\nсдачи атомарны. Сдачи нельзя изменять или удалять через этот API.\n\nВсе POST требуют Idempotency-Key (UUID). Ключ ограничен пользователем,\nHTTP-методом и конкретным путём операции, включая идентификатор ресурса.\nПовтор с семантически тем же JSON возвращает исходный HTTP-код, тело\nи Location, не создаёт ресурс и не расходует попытку. Перестановка ключей\nJSON не меняет содержимое запроса. Иное содержимое с тем же ключом — 409.\nПосле аутентификации, проверки текущих прав и формата запроса повтор\nраспознаётся до повторной проверки дедлайна, статуса курса, лимита попыток\nи наличия ревью. Ключ закрепляется за успешно созданным ресурсом;\nотклонённый запрос не закрепляет ключ. Одновременные одинаковые запросы\nдают один результат. Контракт не устанавливает срок истечения ключа.\n\nОдна сдача имеет не более одного текущего Review. Внешняя автоматическая\nпроверка может создать type=auto. Professor создаёт отсутствующее ревью\nчерез POST либо меняет существующее через PATCH; результат имеет\ntype=manual. Автоматика не перезаписывает manual-review, включая гонку\nс ручным оцениванием. Финальным считается только manual-review.\nЛучшей считается сдача с максимальным mark среди manual-review студента\nпо заданию; при равенстве выбирается более поздний submitted_at, затем\nбольший id для однозначности. Без manual-review финального результата нет.\nОтдельный маршрут лучшего результата не предусмотрен.\n\nАртефакты — файлы результатов внешней проверки. Этот API только возвращает\nих метаданные и ссылки. Файлы решения студента передаются через\nrepository_url; загрузка файлов и внутренний API проверяющего сервиса\nв контракт не входят. Ссылки на артефакты выдаются после проверки доступа.\n\nОшибки имеют application/json и оболочку error. Неверный ввод — 422,\nотсутствие токена — 401, запрет роли или доступа к объекту — 403,\nотсутствие ресурса или связанного объекта — 404, бизнес-конфликт — 409.\nПроверка прав роли выполняется до поиска объекта; при существующем\nнедоступном объекте возвращается 403, при отсутствующем — 404.\n",
+    servers=[{"url": "http://127.0.0.1:8888", "description": "Локальная разработка"}],
 )
 
 
 @app.get(
-    '/api/v1/assignments',
+    "/api/v1/assignments",
     response_model=AssignmentPage,
-    responses={'401': {'model': Error}, '422': {'model': Error}},
-    tags=['Assignments'],
+    responses={"401": {"model": Error}, "422": {"model": Error}},
+    tags=["Assignments"],
 )
 def list_assignments(
     offset: Optional[conint(ge=0)] = 0,
     limit: Optional[conint(ge=1, le=100)] = 10,
-    sort: Optional[Sort] = 'created_at:desc',
+    sort: Optional[Sort] = "created_at:desc",
     course_id: Optional[UUID] = None,
 ) -> Union[AssignmentPage, Error]:
     """
@@ -57,20 +57,20 @@ def list_assignments(
 
 
 @app.post(
-    '/api/v1/assignments',
+    "/api/v1/assignments",
     response_model=AssignmentRead,
     status_code=201,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '409': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "409": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Assignments'],
+    tags=["Assignments"],
 )
 def create_assignment(
-    idempotency__key: UUID = Header(..., alias='Idempotency-Key'),
+    idempotency__key: UUID = Header(..., alias="Idempotency-Key"),
     body: AssignmentCreate = ...,
 ) -> Union[AssignmentRead, Error]:
     """
@@ -80,15 +80,15 @@ def create_assignment(
 
 
 @app.get(
-    '/api/v1/assignments/{id}',
+    "/api/v1/assignments/{id}",
     response_model=AssignmentRead,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Assignments'],
+    tags=["Assignments"],
 )
 def get_assignment(id: UUID) -> Union[AssignmentRead, Error]:
     """
@@ -98,15 +98,15 @@ def get_assignment(id: UUID) -> Union[AssignmentRead, Error]:
 
 
 @app.patch(
-    '/api/v1/assignments/{id}',
+    "/api/v1/assignments/{id}",
     response_model=AssignmentRead,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Assignments'],
+    tags=["Assignments"],
 )
 def update_assignment(
     id: UUID, body: AssignmentPatch = ...
@@ -118,17 +118,17 @@ def update_assignment(
 
 
 @app.delete(
-    '/api/v1/assignments/{id}',
+    "/api/v1/assignments/{id}",
     response_model=None,
     status_code=204,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '409': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "409": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Assignments'],
+    tags=["Assignments"],
 )
 def delete_assignment(id: UUID) -> Optional[Error]:
     """
@@ -138,15 +138,15 @@ def delete_assignment(id: UUID) -> Optional[Error]:
 
 
 @app.get(
-    '/api/v1/courses',
+    "/api/v1/courses",
     response_model=CoursePage,
-    responses={'401': {'model': Error}, '422': {'model': Error}},
-    tags=['Courses'],
+    responses={"401": {"model": Error}, "422": {"model": Error}},
+    tags=["Courses"],
 )
 def list_courses(
     offset: Optional[conint(ge=0)] = 0,
     limit: Optional[conint(ge=1, le=100)] = 10,
-    sort: Optional[Sort] = 'created_at:desc',
+    sort: Optional[Sort] = "created_at:desc",
     status: Optional[CourseStatus] = None,
     teacher_id: Optional[UUID] = None,
 ) -> Union[CoursePage, Error]:
@@ -157,20 +157,20 @@ def list_courses(
 
 
 @app.post(
-    '/api/v1/courses',
+    "/api/v1/courses",
     response_model=CourseRead,
     status_code=201,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '409': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "409": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Courses'],
+    tags=["Courses"],
 )
 def create_course(
-    idempotency__key: UUID = Header(..., alias='Idempotency-Key'),
+    idempotency__key: UUID = Header(..., alias="Idempotency-Key"),
     body: CourseCreate = ...,
 ) -> Union[CourseRead, Error]:
     """
@@ -180,15 +180,15 @@ def create_course(
 
 
 @app.get(
-    '/api/v1/courses/{id}',
+    "/api/v1/courses/{id}",
     response_model=CourseRead,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Courses'],
+    tags=["Courses"],
 )
 def get_course(id: UUID) -> Union[CourseRead, Error]:
     """
@@ -198,15 +198,15 @@ def get_course(id: UUID) -> Union[CourseRead, Error]:
 
 
 @app.patch(
-    '/api/v1/courses/{id}',
+    "/api/v1/courses/{id}",
     response_model=CourseRead,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Courses'],
+    tags=["Courses"],
 )
 def update_course(id: UUID, body: CoursePatch = ...) -> Union[CourseRead, Error]:
     """
@@ -216,17 +216,17 @@ def update_course(id: UUID, body: CoursePatch = ...) -> Union[CourseRead, Error]
 
 
 @app.delete(
-    '/api/v1/courses/{id}',
+    "/api/v1/courses/{id}",
     response_model=None,
     status_code=204,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '409': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "409": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Courses'],
+    tags=["Courses"],
 )
 def delete_course(id: UUID) -> Optional[Error]:
     """
@@ -236,20 +236,20 @@ def delete_course(id: UUID) -> Optional[Error]:
 
 
 @app.post(
-    '/api/v1/submissions',
+    "/api/v1/submissions",
     response_model=SubmissionRead,
     status_code=201,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '409': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "409": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Submissions'],
+    tags=["Submissions"],
 )
 def create_submission(
-    idempotency__key: UUID = Header(..., alias='Idempotency-Key'),
+    idempotency__key: UUID = Header(..., alias="Idempotency-Key"),
     body: SubmissionCreate = ...,
 ) -> Union[SubmissionRead, Error]:
     """
@@ -259,15 +259,15 @@ def create_submission(
 
 
 @app.get(
-    '/api/v1/submissions/{id}',
+    "/api/v1/submissions/{id}",
     response_model=SubmissionRead,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Submissions'],
+    tags=["Submissions"],
 )
 def get_submission(id: UUID) -> Union[SubmissionRead, Error]:
     """
@@ -277,15 +277,15 @@ def get_submission(id: UUID) -> Union[SubmissionRead, Error]:
 
 
 @app.get(
-    '/api/v1/submissions/{id}/artifacts',
+    "/api/v1/submissions/{id}/artifacts",
     response_model=List[ArtifactRead],
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Artifacts'],
+    tags=["Artifacts"],
 )
 def get_artifacts(id: UUID) -> Union[List[ArtifactRead], Error]:
     """
@@ -295,15 +295,15 @@ def get_artifacts(id: UUID) -> Union[List[ArtifactRead], Error]:
 
 
 @app.get(
-    '/api/v1/submissions/{id}/review',
+    "/api/v1/submissions/{id}/review",
     response_model=ReviewRead,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Reviews'],
+    tags=["Reviews"],
 )
 def get_review(id: UUID) -> Union[ReviewRead, Error]:
     """
@@ -313,20 +313,20 @@ def get_review(id: UUID) -> Union[ReviewRead, Error]:
 
 
 @app.post(
-    '/api/v1/submissions/{id}/review',
+    "/api/v1/submissions/{id}/review",
     response_model=ReviewRead,
     status_code=201,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '409': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "409": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Reviews'],
+    tags=["Reviews"],
 )
 def create_review(
-    idempotency__key: UUID = Header(..., alias='Idempotency-Key'),
+    idempotency__key: UUID = Header(..., alias="Idempotency-Key"),
     id: UUID = ...,
     body: ReviewCreate = ...,
 ) -> Union[ReviewRead, Error]:
@@ -337,15 +337,15 @@ def create_review(
 
 
 @app.patch(
-    '/api/v1/submissions/{id}/review',
+    "/api/v1/submissions/{id}/review",
     response_model=ReviewRead,
     responses={
-        '401': {'model': Error},
-        '403': {'model': Error},
-        '404': {'model': Error},
-        '422': {'model': Error},
+        "401": {"model": Error},
+        "403": {"model": Error},
+        "404": {"model": Error},
+        "422": {"model": Error},
     },
-    tags=['Reviews'],
+    tags=["Reviews"],
 )
 def update_review(id: UUID, body: ReviewPatch = ...) -> Union[ReviewRead, Error]:
     """

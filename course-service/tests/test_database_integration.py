@@ -22,6 +22,7 @@ from scripts.seed_demo import (
     STUDENT_ID,
     seed_demo_data,
 )
+from src.application.check_jobs import complete_check
 from src.checker.queue import claim_next_job, recover_expired_jobs
 from src.checker.worker import process_job
 from src.core.config import get_settings
@@ -37,6 +38,8 @@ from src.core.models import (
     Submission,
     User,
 )
+from src.domain.check_jobs import CheckCompletion
+from src.infrastructure.uow import SqlAlchemyUnitOfWork
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_TABLES = {
@@ -513,18 +516,23 @@ async def test_expired_jobs_recover_and_retry(test_database_url: str) -> None:
 
                 def checker_response(request: httpx.Request) -> httpx.Response:
                     assert request.method == "POST"
-                    return httpx.Response(
-                        200,
-                        json={
-                            "submission_id": str(retry_submission_id),
-                            "status": "COMPLETED",
-                        },
-                    )
+                    assert request.headers["Idempotency-Key"] == str(retry_job_id)
+                    return httpx.Response(202)
 
                 async with httpx.AsyncClient(
                     transport=httpx.MockTransport(checker_response)
                 ) as client:
                     await process_job(claimed, sessions, client, settings)
+
+                async with sessions() as session:
+                    retry_job = await session.get(CheckJob, retry_job_id)
+                    assert retry_job is not None and retry_job.status == "RUNNING"
+
+                await complete_check(
+                    lambda: SqlAlchemyUnitOfWork(sessions),
+                    retry_job_id,
+                    CheckCompletion(retry_submission_id, "COMPLETED", None, []),
+                )
 
                 async with sessions() as session:
                     retry_job = await session.get(CheckJob, retry_job_id)

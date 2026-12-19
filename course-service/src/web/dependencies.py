@@ -11,6 +11,7 @@ from src.application.ports import UnitOfWork, UnitOfWorkFactory
 from src.core.config import Settings, get_settings
 from src.core.roles import Role
 from src.domain.courses import Principal
+from src.infrastructure.redis_store import RedisCatalog, retry_after
 from src.infrastructure.uow import SqlAlchemyUnitOfWork
 from src.web.errors import ApiError
 
@@ -48,9 +49,33 @@ async def get_principal(
     return Principal(id=user_id, role=role)
 
 
+def get_cache(request: Request) -> RedisCatalog | None:
+    redis = getattr(request.app.state, "redis", None)
+    if redis is None or (request.method == "GET" and not get_settings().cache_enabled):
+        return None
+
+    return RedisCatalog(redis)
+
+
+Cache = Annotated[RedisCatalog | None, Depends(get_cache)]
+
+
+async def limited_principal(
+    request: Request,
+    principal: Annotated[Principal, Depends(get_principal)],
+) -> Principal:
+    redis = getattr(request.app.state, "redis", None)
+    if redis is not None:
+        wait = await retry_after(redis, principal.id, get_settings().rate_limit)
+        if wait:
+            raise ApiError(429, "RATE_LIMITED", "Too many requests", retry_after=wait)
+
+    return principal
+
+
 def require_roles(*allowed: Role) -> Callable[[Principal], Awaitable[Principal]]:
     async def check(
-        principal: Annotated[Principal, Depends(get_principal)],
+        principal: Annotated[Principal, Depends(limited_principal)],
     ) -> Principal:
         if principal.role not in allowed:
             raise ApiError(403, "ACCESS_DENIED", "No access to this operation")

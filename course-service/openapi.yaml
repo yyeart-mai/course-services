@@ -111,6 +111,8 @@ paths:
                   $ref: '#/components/examples/CoursePage'
                 empty:
                   $ref: '#/components/examples/EmptyPage'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '422':
@@ -148,6 +150,8 @@ paths:
               examples:
                 course:
                   $ref: '#/components/examples/Course'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -172,6 +176,8 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/Course'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -211,6 +217,8 @@ paths:
               examples:
                 closed:
                   $ref: '#/components/examples/CourseClosed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -231,6 +239,8 @@ paths:
       responses:
         '204':
           description: Курс удалён. Тело отсутствует.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -275,6 +285,8 @@ paths:
                   $ref: '#/components/examples/AssignmentPage'
                 empty:
                   $ref: '#/components/examples/EmptyPage'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '422':
@@ -314,6 +326,8 @@ paths:
               examples:
                 assignment:
                   $ref: '#/components/examples/Assignment'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -338,6 +352,8 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/Assignment'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -377,6 +393,8 @@ paths:
               examples:
                 updated:
                   $ref: '#/components/examples/AssignmentUpdated'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -397,6 +415,8 @@ paths:
       responses:
         '204':
           description: Задание удалено. Тело отсутствует.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -447,6 +467,8 @@ paths:
               examples:
                 accepted:
                   $ref: '#/components/examples/SubmissionAccepted'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -481,6 +503,8 @@ paths:
                   $ref: '#/components/examples/SubmissionAccepted'
                 completed:
                   $ref: '#/components/examples/SubmissionCompleted'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -514,6 +538,8 @@ paths:
                   $ref: '#/components/examples/ReviewAuto'
                 manual:
                   $ref: '#/components/examples/ReviewManual'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -558,6 +584,8 @@ paths:
               examples:
                 review:
                   $ref: '#/components/examples/ReviewManual'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -593,6 +621,8 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/Review'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -632,6 +662,8 @@ paths:
                       download_url: https://artifacts.example.com/submissions/33333333-3333-4333-8333-333333333333/test-report.json
                 empty:
                   value: []
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1083,7 +1115,7 @@ components:
               description: Описание ошибки; клиент не должен разбирать его как код.
             status:
               type: integer
-              enum: [401, 403, 404, 409, 422]
+              enum: [401, 403, 404, 409, 422, 429]
               description: Совпадает с HTTP-кодом ответа.
             path:
               type: string
@@ -1121,6 +1153,17 @@ components:
           examples:
             manual:
               $ref: '#/components/examples/ReviewManual'
+    TooManyRequests:
+      description: Превышен общий лимит запросов пользователя (RATE_LIMITED).
+      headers:
+        Retry-After:
+          description: Число секунд до следующей минуты.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Unauthorized:
       description: |
         JWT отсутствует (TOKEN_MISSING), неверен (TOKEN_INVALID) либо истёк
