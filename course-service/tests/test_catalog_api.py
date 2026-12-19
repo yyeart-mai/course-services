@@ -23,7 +23,7 @@ from src.checker.schemas import (
 from src.checker.worker import CheckWorker
 from src.core.config import get_settings
 from src.core.database import create_database
-from src.core.models import CheckJob, Enrollment, User
+from src.core.models import CheckJob, Enrollment, Submission, User
 
 pytestmark = pytest.mark.integration
 
@@ -356,6 +356,97 @@ def created_submission(
 
 def test_create_submission(created_submission: httpx.Response) -> None:
     assert created_submission.json()["status"] == "SUBMITTED"
+
+
+def test_submission_idempotency_does_not_create_another_job(
+    api: tuple[TestClient, dict[str, UUID]], test_database_url: str
+) -> None:
+    client, ids = api
+    _, assignment_id = prepare_submission(client, ids, test_database_url)
+    headers = post_headers(ids["student"], "student")
+    payload = {
+        "assignment_id": str(assignment_id),
+        "repository_url": "https://example.com/student/repository",
+    }
+
+    created = client.post("/api/v1/submissions", json=payload, headers=headers)
+    assert created.status_code == 201
+
+    replay = client.post("/api/v1/submissions", json=payload, headers=headers)
+    assert replay.status_code == 201
+    assert replay.json() == created.json()
+    assert replay.headers["location"] == created.headers["location"]
+
+    conflict = client.post(
+        "/api/v1/submissions",
+        json={**payload, "repository_url": "https://example.com/another/repository"},
+        headers=headers,
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "IDEMPOTENCY_KEY_CONFLICT"
+
+    async def verify_records() -> None:
+        engine, sessions = create_database(test_database_url)
+        try:
+            async with sessions() as session:
+                submission_ids = (await session.scalars(select(Submission.id))).all()
+                jobs = (await session.scalars(select(CheckJob))).all()
+                assert submission_ids == [UUID(created.json()["id"])]
+                assert len(jobs) == 1
+                assert jobs[0].submission_id == submission_ids[0]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(verify_records())
+
+
+def test_worker_reschedules_submission_after_checker_unavailable(
+    api: tuple[TestClient, dict[str, UUID]],
+    test_database_url: str,
+    created_submission: httpx.Response,
+) -> None:
+    client, ids = api
+    submission_id = UUID(created_submission.json()["id"])
+
+    async def check() -> None:
+        checker_app = FastAPI()
+
+        @checker_app.post("/check", status_code=503)
+        async def unavailable() -> None:
+            return None
+
+        async with live_mock_checker(checker_app) as checker_url:
+            settings = get_settings().model_copy(
+                update={
+                    "database_url": test_database_url,
+                    "checker_url": checker_url,
+                    "checker_max_concurrency": 1,
+                    "checker_max_attempts": 3,
+                }
+            )
+            worker = CheckWorker(settings)
+            try:
+                await worker.dispatch()
+                async with worker.sessions() as session:
+                    job = await session.scalar(
+                        select(CheckJob).where(CheckJob.submission_id == submission_id)
+                    )
+                    assert job is not None
+                    assert job.status == "PENDING"
+                    assert job.attempts == 1
+                    assert job.last_error == "UPSTREAM_503"
+                    assert job.leased_until is None
+            finally:
+                await worker.close()
+
+    asyncio.run(check())
+
+    response = client.get(
+        f"/api/v1/submissions/{submission_id}",
+        headers=auth(ids["student"], "student"),
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "SUBMITTED"
 
 
 @pytest.fixture
