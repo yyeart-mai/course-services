@@ -61,7 +61,7 @@ async def main() -> None:
     settings = get_settings()
     url = make_url(settings.database_url)
 
-    if url.host not in {"localhost", "127.0.0.1"}:
+    if url.host not in {"localhost", "127.0.0.1", "db"}:
         raise RuntimeError("Seed is allowed only for a local database")
 
     engine, sessions = create_database(settings.database_url)

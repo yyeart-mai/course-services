@@ -136,92 +136,165 @@ def prepare_submission(
     return course_id, UUID(assignment.json()["id"])
 
 
-def test_course_and_assignment_crud(api: tuple[TestClient, dict[str, UUID]]) -> None:
+@pytest.fixture
+def created_course(api: tuple[TestClient, dict[str, UUID]]) -> httpx.Response:
     client, ids = api
-    course_response = client.post(
+    response = client.post(
         "/api/v1/courses",
         json=create_course_body(ids["professor"]),
         headers=post_headers(ids["admin"], "admin"),
     )
-    assert course_response.status_code == 201
-    course_id = course_response.json()["id"]
-    assert course_response.headers["location"] == f"/api/v1/courses/{course_id}"
-    assert course_response.json()["status"] == "DRAFT"
+    assert response.status_code == 201
+    return response
 
-    assert (
-        client.get(
-            f"/api/v1/courses/{course_id}", headers=auth(ids["professor"], "professor")
-        ).status_code
-        == 200
-    )
-    assert (
-        client.get(
-            "/api/v1/courses", headers=auth(ids["professor"], "professor")
-        ).json()["pagination"]["total"]
-        == 1
-    )
 
-    updated_course = client.patch(
+@pytest.fixture
+def created_assignment(
+    api: tuple[TestClient, dict[str, UUID]], created_course: httpx.Response
+) -> httpx.Response:
+    client, ids = api
+    response = client.post(
+        "/api/v1/assignments",
+        json=create_assignment_body(UUID(created_course.json()["id"])),
+        headers=post_headers(ids["professor"], "professor"),
+    )
+    assert response.status_code == 201
+    return response
+
+
+def test_create_course(created_course: httpx.Response) -> None:
+    course_id = created_course.json()["id"]
+    assert created_course.headers["location"] == f"/api/v1/courses/{course_id}"
+    assert created_course.json()["status"] == "DRAFT"
+
+
+def test_get_course(
+    api: tuple[TestClient, dict[str, UUID]], created_course: httpx.Response
+) -> None:
+    client, ids = api
+    course_id = created_course.json()["id"]
+    response = client.get(
+        f"/api/v1/courses/{course_id}", headers=auth(ids["professor"], "professor")
+    )
+    assert response.status_code == 200
+    assert response.json()["id"] == course_id
+
+
+def test_list_courses(
+    api: tuple[TestClient, dict[str, UUID]], created_course: httpx.Response
+) -> None:
+    client, ids = api
+    response = client.get(
+        "/api/v1/courses", headers=auth(ids["professor"], "professor")
+    )
+    assert response.status_code == 200
+    assert response.json()["pagination"]["total"] == 1
+    assert response.json()["data"][0]["id"] == created_course.json()["id"]
+
+
+def test_update_course(
+    api: tuple[TestClient, dict[str, UUID]], created_course: httpx.Response
+) -> None:
+    client, ids = api
+    course_id = created_course.json()["id"]
+    response = client.patch(
         f"/api/v1/courses/{course_id}",
         json={"status": "ACTIVE"},
         headers=auth(ids["professor"], "professor"),
     )
-    assert updated_course.status_code == 200
-    assert updated_course.json()["status"] == "ACTIVE"
+    assert response.status_code == 200
+    assert response.json()["status"] == "ACTIVE"
 
-    assignment_response = client.post(
-        "/api/v1/assignments",
-        json=create_assignment_body(UUID(course_id)),
-        headers=post_headers(ids["professor"], "professor"),
+
+def test_delete_course(
+    api: tuple[TestClient, dict[str, UUID]], created_course: httpx.Response
+) -> None:
+    client, ids = api
+    course_id = created_course.json()["id"]
+    response = client.delete(
+        f"/api/v1/courses/{course_id}", headers=auth(ids["admin"], "admin")
     )
-    assert assignment_response.status_code == 201
-    assignment_id = assignment_response.json()["id"]
-    assert assignment_response.headers["location"] == (
+    assert response.status_code == 204
+
+
+def test_cannot_delete_course_with_assignments(
+    api: tuple[TestClient, dict[str, UUID]], created_assignment: httpx.Response
+) -> None:
+    client, ids = api
+    course_id = created_assignment.json()["course_id"]
+    response = client.delete(
+        f"/api/v1/courses/{course_id}", headers=auth(ids["admin"], "admin")
+    )
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "COURSE_HAS_ASSIGNMENTS"
+
+
+def test_create_assignment(created_assignment: httpx.Response) -> None:
+    assignment_id = created_assignment.json()["id"]
+    assert created_assignment.headers["location"] == (
         f"/api/v1/assignments/{assignment_id}"
     )
-    assert assignment_response.json()["attempts_limit"] == 3
+    assert created_assignment.json()["attempts_limit"] == 3
 
-    assert (
-        client.get(
-            f"/api/v1/assignments/{assignment_id}",
-            headers=auth(ids["admin"], "admin"),
-        ).status_code
-        == 200
+
+def test_get_assignment(
+    api: tuple[TestClient, dict[str, UUID]], created_assignment: httpx.Response
+) -> None:
+    client, ids = api
+    assignment_id = created_assignment.json()["id"]
+    response = client.get(
+        f"/api/v1/assignments/{assignment_id}", headers=auth(ids["admin"], "admin")
     )
-    assignment_page = client.get(
-        "/api/v1/assignments",
-        params={"course_id": course_id},
-        headers=auth(ids["admin"], "admin"),
-    ).json()
-    assert assignment_page["pagination"]["total"] == 1
-    assert assignment_page["data"][0]["id"] == assignment_id
+    assert response.status_code == 200
+    assert response.json()["id"] == assignment_id
 
-    updated_assignment = client.patch(
+
+def test_list_assignments(
+    api: tuple[TestClient, dict[str, UUID]], created_assignment: httpx.Response
+) -> None:
+    client, ids = api
+    assignment = created_assignment.json()
+    response = client.get(
+        "/api/v1/assignments",
+        params={"course_id": assignment["course_id"]},
+        headers=auth(ids["admin"], "admin"),
+    )
+    assert response.status_code == 200
+    assert response.json()["pagination"]["total"] == 1
+    assert response.json()["data"][0]["id"] == assignment["id"]
+
+
+def test_update_assignment(
+    api: tuple[TestClient, dict[str, UUID]], created_assignment: httpx.Response
+) -> None:
+    client, ids = api
+    assignment_id = created_assignment.json()["id"]
+    response = client.patch(
         f"/api/v1/assignments/{assignment_id}",
         json={"attempts_limit": 5, "materials_urls": []},
         headers=auth(ids["professor"], "professor"),
     )
-    assert updated_assignment.status_code == 200
-    assert updated_assignment.json()["attempts_limit"] == 5
+    assert response.status_code == 200
+    assert response.json()["attempts_limit"] == 5
 
-    assert (
-        client.delete(
-            f"/api/v1/courses/{course_id}", headers=auth(ids["admin"], "admin")
-        ).json()["error"]["code"]
-        == "COURSE_HAS_ASSIGNMENTS"
-    )
-    deleted_assignment = client.delete(
+
+def test_delete_assignment(
+    api: tuple[TestClient, dict[str, UUID]], created_assignment: httpx.Response
+) -> None:
+    client, ids = api
+    assignment_id = created_assignment.json()["id"]
+    response = client.delete(
         f"/api/v1/assignments/{assignment_id}",
         headers=auth(ids["professor"], "professor"),
     )
-    assert deleted_assignment.status_code == 204
-    assert deleted_assignment.content == b""
-    assert (
-        client.delete(
-            f"/api/v1/courses/{course_id}", headers=auth(ids["admin"], "admin")
-        ).status_code
-        == 204
+    assert response.status_code == 204
+    assert response.content == b""
+
+    course_response = client.delete(
+        f"/api/v1/courses/{created_assignment.json()['course_id']}",
+        headers=auth(ids["admin"], "admin"),
     )
+    assert course_response.status_code == 204
 
 
 @asynccontextmanager
@@ -263,10 +336,10 @@ async def wait_for_completed_jobs(database_url: str, expected: int) -> None:
         await engine.dispose()
 
 
-def test_submission_reaches_completed_via_worker(
-    api: tuple[TestClient, dict[str, UUID]],
-    test_database_url: str,
-) -> None:
+@pytest.fixture
+def created_submission(
+    api: tuple[TestClient, dict[str, UUID]], test_database_url: str
+) -> httpx.Response:
     client, ids = api
     _, assignment_id = prepare_submission(client, ids, test_database_url)
     created = client.post(
@@ -278,8 +351,20 @@ def test_submission_reaches_completed_via_worker(
         headers=post_headers(ids["student"], "student"),
     )
     assert created.status_code == 201
-    submission_id = created.json()["id"]
-    assert created.json()["status"] == "SUBMITTED"
+    return created
+
+
+def test_create_submission(created_submission: httpx.Response) -> None:
+    assert created_submission.json()["status"] == "SUBMITTED"
+
+
+@pytest.fixture
+def completed_submission(
+    api: tuple[TestClient, dict[str, UUID]],
+    test_database_url: str,
+    created_submission: httpx.Response,
+) -> str:
+    client, _ = api
 
     async def check() -> None:
         checker_app = FastAPI()
@@ -312,15 +397,28 @@ def test_submission_reaches_completed_via_worker(
                 await worker.close()
 
     asyncio.run(check())
+    return str(created_submission.json()["id"])
+
+
+def test_submission_reaches_completed_via_worker(
+    api: tuple[TestClient, dict[str, UUID]], completed_submission: str
+) -> None:
+    client, ids = api
     result = client.get(
-        f"/api/v1/submissions/{submission_id}",
+        f"/api/v1/submissions/{completed_submission}",
         headers=auth(ids["student"], "student"),
     )
     assert result.status_code == 200
     assert result.json()["status"] == "COMPLETED"
 
+
+def test_get_auto_review(
+    api: tuple[TestClient, dict[str, UUID]], completed_submission: str
+) -> None:
+    client, ids = api
     review = client.get(
-        f"/api/v1/submissions/{submission_id}/review",
+        f"/api/v1/submissions/{completed_submission}/review",
         headers=auth(ids["student"], "student"),
     )
+    assert review.status_code == 200
     assert review.json()["mark"] == 9
