@@ -1,0 +1,91 @@
+services:
+  db:
+    image: postgres:18.1-bookworm
+    env_file: .env
+    volumes:
+      - pg_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  cache:
+    image: redis:8-alpine
+    env_file: .env
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  broker:
+    image: redis:8-alpine
+    env_file: .env
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  migrations:
+    image: course-service/smirnov:20261219
+    pull_policy: never
+    env_file: .env
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  course-service:
+    image: course-service/smirnov:20261219
+    pull_policy: never
+    env_file: .env
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+      cache:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+    build: ./course-service
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/service/', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  worker:
+    image: course-service/smirnov:20261219
+    pull_policy: never
+    env_file: .env
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+      cache:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+    command: ["taskiq", "worker", "src.checker.tasks:broker", "--workers", "1"]
+
+  scheduler:
+    image: course-service/smirnov:20261219
+    pull_policy: never
+    env_file: .env
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+      cache:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+    command: ["taskiq", "scheduler", "src.checker.tasks:scheduler"]
+
+networks:
+  default:
+    name: ${COMPOSE_PROJECT_NAME}_backend
+
+volumes:
+  pg_data:
